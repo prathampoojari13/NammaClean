@@ -357,7 +357,7 @@ export const DriverDashboard: React.FC = () => {
       attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
       maxZoom: 19,
       updateWhenIdle: true,
-      keepBuffer: 4,
+      crossOrigin: 'anonymous',
     });
 
     const satelliteLayer = L.tileLayer(
@@ -365,8 +365,9 @@ export const DriverDashboard: React.FC = () => {
       {
         attribution: '&copy; Esri World Imagery',
         maxZoom: 19,
+        maxNativeZoom: 18,
         updateWhenIdle: true,
-        keepBuffer: 4,
+        crossOrigin: 'anonymous',
       }
     );
 
@@ -381,7 +382,23 @@ export const DriverDashboard: React.FC = () => {
 
     leafletMapRef.current = map;
 
+    // Force map to compute dimensions and render tiles immediately
+    const onResize = () => map.invalidateSize({ pan: false });
+    const resizeObserver = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(onResize) : null;
+    if (resizeObserver) {
+      resizeObserver.observe(container);
+    }
+    window.addEventListener('resize', onResize);
+    const initialTimer = setTimeout(() => {
+      map.invalidateSize({ pan: false });
+    }, 100);
+
     return () => {
+      clearTimeout(initialTimer);
+      window.removeEventListener('resize', onResize);
+      if (resizeObserver) {
+        resizeObserver.disconnect();
+      }
       map.remove();
       leafletMapRef.current = null;
       driverMarkerRef.current = null;
@@ -451,6 +468,8 @@ export const DriverDashboard: React.FC = () => {
             Accuracy: ±${Math.round(lastCoords.accuracy || 0)}m
           </div>
         `);
+        // Pan or center map if it's currently at default fallback
+        map.panTo(latlng, { animate: true });
       } else {
         driverMarkerRef.current.setLatLng(latlng);
         driverMarkerRef.current.setIcon(vehicleIcon);
@@ -1077,6 +1096,8 @@ export const DriverDashboard: React.FC = () => {
                       width: '100%',
                       height: '420px',
                       backgroundColor: '#E2E8F0',
+                      position: 'relative',
+                      zIndex: 1,
                     }}
                   />
 
@@ -1284,6 +1305,8 @@ export const DriverDashboard: React.FC = () => {
                     borderRadius: '12px',
                     border: '1px solid #CBD5E1',
                     overflow: 'hidden',
+                    position: 'relative',
+                    zIndex: 1,
                   }}
                 />
               </div>
