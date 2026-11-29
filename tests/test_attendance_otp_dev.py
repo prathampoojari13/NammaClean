@@ -98,12 +98,15 @@ class TestAttendanceOtpDevDemonstration(unittest.TestCase):
         # Store baseline settings
         self.original_env = settings.APP_ENV
         self.original_debug = settings.APP_DEBUG
+        self.original_smtp_host = settings.SMTP_HOST
         settings.APP_ENV = "development"
         settings.APP_DEBUG = True
+        settings.SMTP_HOST = None
 
     def tearDown(self):
         settings.APP_ENV = self.original_env
         settings.APP_DEBUG = self.original_debug
+        settings.SMTP_HOST = self.original_smtp_host
         otp_manager._challenges.clear()
         otp_manager._last_requested_at.clear()
 

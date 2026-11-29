@@ -9,6 +9,58 @@ const API_BASE_URL =
   'http://localhost:8000/api/v1';
 
 export const TOKEN_STORAGE_KEY = 'nammaclean.access_token';
+export const OFFICIAL_TOKEN_KEY = 'nammaclean.official_token';
+export const WORKER_TOKEN_KEY = 'nammaclean.worker_token';
+export const DRIVER_TOKEN_KEY = 'nammaclean.driver_token';
+export const CITIZEN_TOKEN_KEY = 'nammaclean.citizen_token';
+
+export type PortalScope = 'official' | 'worker' | 'driver' | 'citizen';
+
+export const getStorageKeyForScope = (scope: PortalScope): string => {
+  switch (scope) {
+    case 'official':
+      return OFFICIAL_TOKEN_KEY;
+    case 'worker':
+      return WORKER_TOKEN_KEY;
+    case 'driver':
+      return DRIVER_TOKEN_KEY;
+    case 'citizen':
+      return CITIZEN_TOKEN_KEY;
+    default:
+      return TOKEN_STORAGE_KEY;
+  }
+};
+
+export const getScopeForRole = (role: string): PortalScope => {
+  switch (role) {
+    case 'MUNICIPAL_ADMIN':
+    case 'WARD_SUPERVISOR':
+      return 'official';
+    case 'SANITATION_WORKER':
+      return 'worker';
+    case 'DRIVER':
+      return 'driver';
+    case 'CITIZEN':
+    default:
+      return 'citizen';
+  }
+};
+
+export const getScopeForPath = (path: string): PortalScope | null => {
+  if (path.startsWith('/supervisor') || path.startsWith('/admin') || path.startsWith('/login/official')) {
+    return 'official';
+  }
+  if (path.startsWith('/worker')) {
+    return 'worker';
+  }
+  if (path.startsWith('/driver')) {
+    return 'driver';
+  }
+  if (path.startsWith('/citizen')) {
+    return 'citizen';
+  }
+  return null;
+};
 
 const getStorage = (): Storage | null => {
   try {
@@ -32,15 +84,40 @@ export class ApiClient {
     this.baseUrl = baseUrl.replace(/\/$/, '');
   }
 
-  setToken(token: string | null): void {
+  setToken(token: string | null, roleOrScope?: string): void {
     this.token = token;
     const storage = getStorage();
     if (storage) {
       try {
         if (token) {
           storage.setItem(TOKEN_STORAGE_KEY, token);
+
+          // Infer scope if provided or from window location
+          let scope: PortalScope | null = null;
+          if (roleOrScope) {
+            scope = ['official', 'worker', 'driver', 'citizen'].includes(roleOrScope)
+              ? (roleOrScope as PortalScope)
+              : getScopeForRole(roleOrScope);
+          } else if (typeof window !== 'undefined' && window.location?.pathname) {
+            scope = getScopeForPath(window.location.pathname);
+          }
+
+          if (scope) {
+            storage.setItem(getStorageKeyForScope(scope), token);
+          }
         } else {
           storage.removeItem(TOKEN_STORAGE_KEY);
+          let scope: PortalScope | null = null;
+          if (roleOrScope) {
+            scope = ['official', 'worker', 'driver', 'citizen'].includes(roleOrScope)
+              ? (roleOrScope as PortalScope)
+              : getScopeForRole(roleOrScope);
+          } else if (typeof window !== 'undefined' && window.location?.pathname) {
+            scope = getScopeForPath(window.location.pathname);
+          }
+          if (scope) {
+            storage.removeItem(getStorageKeyForScope(scope));
+          }
         }
       } catch {
         // Ignore storage errors in restricted contexts
@@ -48,19 +125,33 @@ export class ApiClient {
     }
   }
 
-  logout(): void {
-    this.setToken(null);
+  logout(scope?: PortalScope): void {
+    const activeScope =
+      scope ||
+      (typeof window !== 'undefined' && window.location?.pathname
+        ? getScopeForPath(window.location.pathname)
+        : null);
+
+    this.setToken(null, activeScope || undefined);
     const storage = getStorage();
     if (storage) {
       try {
         storage.removeItem('nammaclean.user_role');
         storage.removeItem('nammaclean.user_email');
+        if (activeScope) {
+          storage.removeItem(getStorageKeyForScope(activeScope));
+        } else {
+          storage.removeItem(OFFICIAL_TOKEN_KEY);
+          storage.removeItem(WORKER_TOKEN_KEY);
+          storage.removeItem(DRIVER_TOKEN_KEY);
+          storage.removeItem(CITIZEN_TOKEN_KEY);
+        }
       } catch {
         // Ignore storage errors in restricted contexts
       }
     }
     if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('nammaclean:logout'));
+      window.dispatchEvent(new CustomEvent('nammaclean:logout', { detail: { scope: activeScope } }));
     }
   }
 
@@ -68,6 +159,19 @@ export class ApiClient {
     const storage = getStorage();
     if (storage) {
       try {
+        // 1. If running in a browser with a known portal path, check portal-scoped token first
+        if (typeof window !== 'undefined' && window.location?.pathname) {
+          const scope = getScopeForPath(window.location.pathname);
+          if (scope) {
+            const scopedToken = storage.getItem(getStorageKeyForScope(scope));
+            if (scopedToken) {
+              this.token = scopedToken;
+              return scopedToken;
+            }
+          }
+        }
+
+        // 2. Fall back to standard token key or in-memory token
         const stored = storage.getItem(TOKEN_STORAGE_KEY);
         if (stored) {
           this.token = stored;
@@ -82,6 +186,24 @@ export class ApiClient {
       }
     }
     return this.token;
+  }
+
+  getTokenForAllowedRoles(allowedRoles: string[]): string | null {
+    const storage = getStorage();
+    if (!storage) return this.getToken();
+    try {
+      for (const role of allowedRoles) {
+        const scope = getScopeForRole(role);
+        const scopedKey = getStorageKeyForScope(scope);
+        const scopedToken = storage.getItem(scopedKey);
+        if (scopedToken) {
+          return scopedToken;
+        }
+      }
+    } catch {
+      // Fallback
+    }
+    return null;
   }
 
   getHeaders(extraHeaders: HeadersInit = {}, body?: BodyInit | null): Headers {

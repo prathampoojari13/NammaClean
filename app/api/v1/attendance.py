@@ -676,15 +676,43 @@ async def request_attendance_otp(
 
         delivery_status = "LOCAL_DEV_SIMULATED"
         if getattr(settings, "SMTP_HOST", None):
+            from app.services.email_service import send_attendance_otp_email
             try:
                 import asyncio
-                loop = asyncio.get_running_loop()
-                from app.services.email_service import send_attendance_otp_email
-                loop.create_task(send_attendance_otp_email(current_user.email, raw_otp))
-                delivery_status = f"DISPATCHED_SMTP_{settings.SMTP_HOST}"
-            except (RuntimeError, Exception) as e:
-                logger.warning("SMTP background task could not be started: %s", str(e))
+                # Await delivery with strict timeout to prevent false positives
+                smtp_success, delivery_detail = await asyncio.wait_for(
+                    send_attendance_otp_email(current_user.email, raw_otp),
+                    timeout=10.0,
+                )
+                if smtp_success:
+                    delivery_status = f"DISPATCHED_SMTP_{settings.SMTP_HOST}"
+                else:
+                    logger.warning(
+                        "SMTP dispatch failed for worker %s: %s",
+                        current_user.id,
+                        delivery_detail,
+                    )
+                    delivery_status = "SMTP_FAILED"
+                    raise HTTPException(
+                        status_code=status.HTTP_502_BAD_GATEWAY,
+                        detail="Unable to deliver verification code via email server. Please notify your supervisor or try again.",
+                    )
+            except asyncio.TimeoutError:
+                logger.warning("SMTP delivery timed out after 10s for worker %s", current_user.id)
+                delivery_status = "SMTP_TIMEOUT"
+                raise HTTPException(
+                    status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+                    detail="Email delivery timed out. Please try again or notify your supervisor.",
+                )
+            except HTTPException:
+                raise
+            except Exception as e:
+                logger.warning("Unexpected error during SMTP dispatch: %s", str(e))
                 delivery_status = "SMTP_FAILED"
+                raise HTTPException(
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                    detail="Email delivery service encountered an unexpected error. Please retry.",
+                )
 
         msg = (
             f"Verification code sent to {current_user.email}."
@@ -700,6 +728,8 @@ async def request_attendance_otp(
             delivery_status=delivery_status,
             dev_otp=dev_otp_val,
         )
+    except HTTPException:
+        raise
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc))
     except Exception as exc:

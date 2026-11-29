@@ -68,9 +68,12 @@ export const LoginPage: React.FC = () => {
     : location.pathname === '/login/official'
       ? 'official'
       : 'citizen';
+  const isSessionExpired = new URLSearchParams(location.search).get('session_expired') === 'true';
   const loginNotice = typeof locationState?.loginNotice === 'string'
     ? locationState.loginNotice
-    : null;
+    : isSessionExpired
+      ? 'Your session has expired. Please sign in again.'
+      : null;
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -91,8 +94,11 @@ export const LoginPage: React.FC = () => {
         throw new Error('Your account role is not recognized.');
       }
 
+      // Store in portal-scoped token storage
+      apiClient.setToken(tokens.access_token, user.role);
+
       if (audience !== 'citizen' && roleDestination.audience !== audience) {
-        apiClient.setToken(null);
+        apiClient.setToken(null, user.role);
         localStorage.removeItem('nammaclean.access_token');
         localStorage.removeItem('nammaclean.user_role');
         navigate(roleDestination.loginPath, {

@@ -107,7 +107,7 @@ const RoleRoute: React.FC<{ allowed: UserRole[]; children: React.ReactElement }>
   const location = useLocation();
   const [state, setState] = useState<'loading' | 'allowed' | 'denied'>(() => {
     try {
-      const token = typeof window !== 'undefined' ? localStorage.getItem('nammaclean.access_token') : null;
+      const token = apiClient.getTokenForAllowedRoles(allowed);
       if (!token) return 'denied';
     } catch {
       return 'denied';
@@ -116,7 +116,7 @@ const RoleRoute: React.FC<{ allowed: UserRole[]; children: React.ReactElement }>
   });
 
   useEffect(() => {
-    const token = localStorage.getItem('nammaclean.access_token');
+    const token = apiClient.getTokenForAllowedRoles(allowed);
     if (!token) {
       setState('denied');
       return;
@@ -168,11 +168,29 @@ const RoleRoute: React.FC<{ allowed: UserRole[]; children: React.ReactElement }>
 
 export const App: React.FC = () => {
   useEffect(() => {
+    // Global 401 Unauthorized interceptor listener:
+    // If an authenticated session expires while a user is on a protected route,
+    // cleanly redirect them to the corresponding login portal with an expiration notice.
+    const handleUnauthorized = () => {
+      const path = window.location.pathname;
+      if (!isPublicPath(path)) {
+        let redirectPath = '/login?session_expired=true';
+        if (path.startsWith('/supervisor') || path.startsWith('/admin')) {
+          redirectPath = '/login/official?session_expired=true';
+        } else if (path.startsWith('/worker') || path.startsWith('/driver')) {
+          redirectPath = '/login/staff?session_expired=true';
+        }
+        window.location.replace(redirectPath);
+      }
+    };
+
+    window.addEventListener('nammaclean:unauthorized', handleUnauthorized);
+
     // Back-Forward Cache (bfcache) protection:
     // If a cached page is restored via browser back-button after logout, ensure immediate redirect.
     const handlePageShow = (event: PageTransitionEvent) => {
       if (event.persisted) {
-        const token = localStorage.getItem('nammaclean.access_token');
+        const token = apiClient.getToken();
         const path = window.location.pathname;
         if (!token && !isPublicPath(path)) {
           window.location.replace('/login');
@@ -181,6 +199,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener('pageshow', handlePageShow);
     return () => {
+      window.removeEventListener('nammaclean:unauthorized', handleUnauthorized);
       window.removeEventListener('pageshow', handlePageShow);
     };
   }, []);

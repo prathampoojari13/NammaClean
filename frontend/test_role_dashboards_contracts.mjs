@@ -227,3 +227,117 @@ test('Contract 13: Supervisor muster station displays neutral indicator when una
     'Hebbal Central Muster Station'
   );
 });
+
+// Contract 14: Supervisor recurring-schedule mapping handles nested backend response
+test('Contract 14: Supervisor recurring-schedule status mapping handles nested active_schedule response', () => {
+  const mapScheduleDisplay = (w) => {
+    const hasSched = Boolean(
+      w.has_active_schedule ||
+      w.active_schedule ||
+      (w.shift_start_time && w.shift_end_time)
+    );
+    const sStart = w.shift_start_time || w.active_schedule?.shift_start_time;
+    const sEnd = w.shift_end_time || w.active_schedule?.shift_end_time;
+    const wStart = w.check_in_window_start || w.active_schedule?.check_in_start_time || sStart;
+    const wEnd = w.check_in_window_end || w.active_schedule?.check_in_end_time || sEnd;
+
+    if (hasSched && sStart && sEnd) {
+      return { hasSchedule: true, shift: `${sStart} – ${sEnd}`, window: `Window: ${wStart} – ${wEnd}` };
+    }
+    return { hasSchedule: false, label: 'No recurring schedule' };
+  };
+
+  // Case 1: Nested active_schedule from backend response
+  const workerWithNestedSchedule = {
+    id: 'w-1',
+    full_name: 'Pratik Gokavi',
+    active_schedule: {
+      shift_start_time: '07:00',
+      shift_end_time: '14:00',
+      check_in_start_time: '06:45',
+      check_in_end_time: '07:30',
+    },
+  };
+  const res1 = mapScheduleDisplay(workerWithNestedSchedule);
+  assert.equal(res1.hasSchedule, true);
+  assert.equal(res1.shift, '07:00 – 14:00');
+  assert.equal(res1.window, 'Window: 06:45 – 07:30');
+
+  // Case 2: Worker without schedule
+  const workerWithoutSchedule = { id: 'w-2', full_name: 'New Worker', active_schedule: null };
+  const res2 = mapScheduleDisplay(workerWithoutSchedule);
+  assert.equal(res2.hasSchedule, false);
+  assert.equal(res2.label, 'No recurring schedule');
+});
+
+// Contract 15: Attendance stats calculates rate against scheduled workforce denominator
+test('Contract 15: Attendance stats calculates rate against scheduled workforce denominator instead of submitted count', () => {
+  const calculateAttendanceRate = (supervisorStats, rosterData) => {
+    const scheduledRosterTotal =
+      supervisorStats && supervisorStats.workers_scheduled_today > 0
+        ? supervisorStats.workers_scheduled_today
+        : supervisorStats && supervisorStats.total_registered_workers > 0
+        ? supervisorStats.total_registered_workers
+        : rosterData?.total_count ?? 0;
+
+    const presentTotal = supervisorStats?.present_today ?? rosterData?.present_count ?? 0;
+    const ratePercent =
+      scheduledRosterTotal > 0
+        ? Math.min(100, Math.round((presentTotal / scheduledRosterTotal) * 100))
+        : 0;
+
+    return { ratePercent, scheduledRosterTotal, presentTotal };
+  };
+
+  // Scenario: 2 workers scheduled, 1 worker checked in (present), 1 pending.
+  // submitted records rosterData.total_count is 1, but supervisorStats.workers_scheduled_today is 2.
+  const supervisorStats = { workers_scheduled_today: 2, present_today: 1, attendance_pending: 1 };
+  const rosterData = { total_count: 1, present_count: 1 }; // Only submitted record
+
+  const metrics = calculateAttendanceRate(supervisorStats, rosterData);
+  assert.equal(metrics.scheduledRosterTotal, 2, 'Roster total must reflect 2 scheduled workers');
+  assert.equal(metrics.presentTotal, 1);
+  assert.equal(metrics.ratePercent, 50, 'Attendance rate must be 50%, NOT false 100%');
+});
+
+// Contract 16: Worker assignment dropdown option formatting
+test('Contract 16: Worker assignment options identify worker IDs, statuses and existing schedule commitments', () => {
+  const formatWorkerOption = (w) => {
+    const isInactive = w.status === 'DISABLED';
+    const hasSched = Boolean(w.has_active_schedule || w.active_schedule);
+    const schedTime = w.active_schedule?.shift_start_time || w.shift_start_time;
+    const statusLabel = isInactive ? '[Disabled] ' : '';
+    const schedLabel = hasSched ? ` — Has Schedule (${schedTime})` : ' — Available (No schedule)';
+    return {
+      label: `${statusLabel}${w.full_name || 'Worker'} (${w.official_id || w.email})${schedLabel}`,
+      disabled: isInactive,
+    };
+  };
+
+  const activeScheduled = { full_name: 'Pratik Gokavi', official_id: 'BBMP-WRK-042', status: 'ACTIVE', active_schedule: { shift_start_time: '07:00' } };
+  const activeAvailable = { full_name: 'Available Worker', official_id: 'BBMP-WRK-099', status: 'ACTIVE', active_schedule: null };
+  const disabledWorker = { full_name: 'Ex-Worker', official_id: 'BBMP-WRK-001', status: 'DISABLED', active_schedule: null };
+
+  const opt1 = formatWorkerOption(activeScheduled);
+  assert.equal(opt1.label, 'Pratik Gokavi (BBMP-WRK-042) — Has Schedule (07:00)');
+  assert.equal(opt1.disabled, false);
+
+  const opt2 = formatWorkerOption(activeAvailable);
+  assert.equal(opt2.label, 'Available Worker (BBMP-WRK-099) — Available (No schedule)');
+  assert.equal(opt2.disabled, false);
+
+  const opt3 = formatWorkerOption(disabledWorker);
+  assert.equal(opt3.label, '[Disabled] Ex-Worker (BBMP-WRK-001) — Available (No schedule)');
+  assert.equal(opt3.disabled, true);
+});
+
+// Contract 17: Driver View Location action telemetry prerequisite
+test('Contract 17: Driver View Location action requires both assigned vehicle and available coordinates', () => {
+  const canViewDriverLocation = (drv) => {
+    return Boolean(drv.assigned_vehicle && drv.last_location?.latitude && drv.last_location?.longitude);
+  };
+
+  assert.equal(canViewDriverLocation({ assigned_vehicle: { id: 'v-1' }, last_location: { latitude: 13.08, longitude: 77.59 } }), true);
+  assert.equal(canViewDriverLocation({ assigned_vehicle: null, last_location: { latitude: 13.08, longitude: 77.59 } }), false);
+  assert.equal(canViewDriverLocation({ assigned_vehicle: { id: 'v-1' }, last_location: null }), false);
+});
