@@ -99,3 +99,60 @@ test('6. Standard JSON request sets Content-Type: application/json', () => {
 
   assert.equal(headers.get('Content-Type'), 'application/json');
 });
+
+test('7. Logging into Worker does not overwrite Official portal token (Session Isolation)', () => {
+  mockStorage.clear();
+  const client = new ApiClient('http://localhost:8000/api/v1');
+
+  // Step 1: Official user logs in
+  client.setToken('official-jwt-token-bbmp', 'MUNICIPAL_ADMIN');
+  assert.equal(mockStorage.getItem('nammaclean.official_token'), 'official-jwt-token-bbmp');
+
+  // Step 2: Worker user logs in concurrently in another portal/tab
+  client.setToken('worker-jwt-token-pratik', 'SANITATION_WORKER');
+  assert.equal(mockStorage.getItem('nammaclean.worker_token'), 'worker-jwt-token-pratik');
+
+  // Step 3: Official token remains intact in storage and has NOT been corrupted
+  assert.equal(mockStorage.getItem('nammaclean.official_token'), 'official-jwt-token-bbmp');
+
+  // Step 4: Token for official roles resolves official token
+  const officialToken = client.getTokenForAllowedRoles(['WARD_SUPERVISOR', 'MUNICIPAL_ADMIN']);
+  assert.equal(officialToken, 'official-jwt-token-bbmp');
+
+  // Step 5: Token for worker roles resolves worker token
+  const workerToken = client.getTokenForAllowedRoles(['SANITATION_WORKER']);
+  assert.equal(workerToken, 'worker-jwt-token-pratik');
+});
+
+test('8. Portal-scoped logout clears only target portal token', () => {
+  mockStorage.clear();
+  const client = new ApiClient('http://localhost:8000/api/v1');
+
+  client.setToken('official-jwt-token-bbmp', 'official');
+  client.setToken('worker-jwt-token-pratik', 'worker');
+
+  // Worker logs out
+  client.logout('worker');
+  assert.equal(mockStorage.getItem('nammaclean.worker_token'), null);
+  // Official session is preserved
+  assert.equal(mockStorage.getItem('nammaclean.official_token'), 'official-jwt-token-bbmp');
+});
+
+test('9. Prevent cross-portal token fallback: Official route cannot resolve Worker-only token', () => {
+  mockStorage.clear();
+  const client = new ApiClient('http://localhost:8000/api/v1');
+
+  // User logs in ONLY as worker
+  client.setToken('worker-jwt-token-pratik', 'SANITATION_WORKER');
+  assert.equal(mockStorage.getItem('nammaclean.worker_token'), 'worker-jwt-token-pratik');
+  assert.equal(mockStorage.getItem('nammaclean.official_token'), null);
+
+  // Official route checks for official token
+  const officialToken = client.getTokenForAllowedRoles(['WARD_SUPERVISOR', 'MUNICIPAL_ADMIN']);
+  // MUST NOT fall back to the worker token
+  assert.equal(officialToken, null);
+
+  // Worker route checks for worker token - MUST succeed
+  const workerToken = client.getTokenForAllowedRoles(['SANITATION_WORKER']);
+  assert.equal(workerToken, 'worker-jwt-token-pratik');
+});

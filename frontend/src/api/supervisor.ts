@@ -21,7 +21,22 @@ export interface SupervisorWorkerSummary {
   ward_name?: string | null;
   route_id?: string | null;
   route_name?: string | null;
-  has_active_schedule: boolean;
+  assigned_route_id?: string | null;
+  assigned_route_name?: string | null;
+  has_active_schedule?: boolean;
+  active_schedule?: {
+    id: string;
+    worker_id: string;
+    shift_start_time: string;
+    shift_end_time: string;
+    check_in_start_time?: string | null;
+    check_in_end_time?: string | null;
+    check_out_start_time?: string | null;
+    check_out_end_time?: string | null;
+    days_of_week?: number[];
+    route_id?: string | null;
+    route_name?: string | null;
+  } | null;
   shift_start_time?: string | null;
   shift_end_time?: string | null;
   check_in_window_start?: string | null;

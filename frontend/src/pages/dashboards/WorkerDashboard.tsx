@@ -282,6 +282,7 @@ export const WorkerDashboard: React.FC = () => {
   // Step 1: Request Email OTP
   const handleRequestOtp = async () => {
     setOtpError(null);
+    setOtpCode('');
     setIsProcessing(true);
     setCopiedOtp(false);
     try {
@@ -610,16 +611,16 @@ export const WorkerDashboard: React.FC = () => {
                       {todayRecord?.duration_minutes !== null && todayRecord?.duration_minutes !== undefined
                         ? `${Math.floor(todayRecord.duration_minutes / 60)}h ${todayRecord.duration_minutes % 60}m`
                         : isCheckedIn
-                        ? 'On Duty'
-                        : '—'}
+                          ? 'On Duty'
+                          : '—'}
                     </strong>
                     <span className="nc-summary-label">Duration Worked</span>
                     <span className="nc-summary-note" style={{ color: '#2E7D32' }}>
                       {isCheckedOut
                         ? 'Shift Completed'
                         : isCheckedIn
-                        ? '● In Progress'
-                        : 'Shift Not Started'}
+                          ? '● In Progress'
+                          : 'Shift Not Started'}
                     </span>
                   </span>
                 </article>
@@ -671,61 +672,61 @@ export const WorkerDashboard: React.FC = () => {
                               backgroundColor: isCheckedOut
                                 ? '#D1FAE5'
                                 : isCheckedIn
-                                ? todayRecord?.status === 'PRESENT'
-                                  ? '#D1FAE5'
-                                  : '#FEF3C7'
-                                : scheduleData?.window_status === 'ON_TIME'
-                                ? '#DCFCE7'
-                                : scheduleData?.window_status === 'GRACE'
-                                ? '#FEF3C7'
-                                : scheduleData?.window_status === 'LATE_EXCEPTION'
-                                ? '#FEE2E2'
-                                : '#F1F5F9',
+                                  ? todayRecord?.status === 'PRESENT'
+                                    ? '#D1FAE5'
+                                    : '#FEF3C7'
+                                  : scheduleData?.window_status === 'ON_TIME'
+                                    ? '#DCFCE7'
+                                    : scheduleData?.window_status === 'GRACE'
+                                      ? '#FEF3C7'
+                                      : scheduleData?.window_status === 'LATE_EXCEPTION'
+                                        ? '#FEE2E2'
+                                        : '#F1F5F9',
                               color: isCheckedOut
                                 ? '#065F46'
                                 : isCheckedIn
-                                ? todayRecord?.status === 'PRESENT'
-                                  ? '#065F46'
-                                  : '#92400E'
-                                : scheduleData?.window_status === 'ON_TIME'
-                                ? '#15803D'
-                                : scheduleData?.window_status === 'GRACE'
-                                ? '#B45309'
-                                : scheduleData?.window_status === 'LATE_EXCEPTION'
-                                ? '#B91C1C'
-                                : '#475569',
+                                  ? todayRecord?.status === 'PRESENT'
+                                    ? '#065F46'
+                                    : '#92400E'
+                                  : scheduleData?.window_status === 'ON_TIME'
+                                    ? '#15803D'
+                                    : scheduleData?.window_status === 'GRACE'
+                                      ? '#B45309'
+                                      : scheduleData?.window_status === 'LATE_EXCEPTION'
+                                        ? '#B91C1C'
+                                        : '#475569',
                             }}
                           >
                             {isCheckedOut
                               ? 'Shift Completed'
                               : isCheckedIn
-                              ? todayRecord?.status === 'PRESENT'
-                                ? 'On Duty (Verified)'
-                                : 'Exception Review Pending'
-                              : scheduleData?.window_status === 'ON_TIME'
-                              ? 'Check-In Open (On-Time)'
-                              : scheduleData?.window_status === 'GRACE'
-                              ? 'Grace Period Active (+15m)'
-                              : scheduleData?.window_status === 'LATE_EXCEPTION'
-                              ? 'Window Expired (Late Exception)'
-                              : scheduleData?.window_status === 'NOT_OPEN'
-                              ? 'Window Not Open'
-                              : 'Shift Closed'}
+                                ? todayRecord?.status === 'PRESENT'
+                                  ? 'On Duty (Verified)'
+                                  : 'Exception Review Pending'
+                                : scheduleData?.window_status === 'ON_TIME'
+                                  ? 'Check-In Open (On-Time)'
+                                  : scheduleData?.window_status === 'GRACE'
+                                    ? 'Grace Period Active (+15m)'
+                                    : scheduleData?.window_status === 'LATE_EXCEPTION'
+                                      ? 'Window Expired (Late Exception)'
+                                      : scheduleData?.window_status === 'NOT_OPEN'
+                                        ? 'Window Not Open'
+                                        : 'Shift Closed'}
                           </span>
                           <h3 style={{ margin: 0, fontSize: '1.25rem', fontWeight: 800, color: '#183B2A' }}>
                             {isCheckedOut
                               ? 'Today’s Shift Concluded'
                               : isCheckedIn
-                              ? 'You are Active on Field Duty'
-                              : 'Daily Muster Roll-Call Check-In'}
+                                ? 'You are Active on Field Duty'
+                                : 'Daily Muster Roll-Call Check-In'}
                           </h3>
                         </div>
                         <p style={{ margin: '0.35rem 0 0', fontSize: '0.88rem', color: '#5A7565' }}>
                           {isCheckedOut
                             ? `Shift successfully recorded. Total duration worked: ${Math.floor((todayRecord?.duration_minutes || 0) / 60)}h ${(todayRecord?.duration_minutes || 0) % 60}m.`
                             : isCheckedIn
-                            ? `Checked in at ${new Date(todayRecord?.check_in_at || '').toLocaleTimeString()} at ${assignment?.muster_point_name || 'Assigned Depot'}.`
-                            : scheduleData?.window_message || 'Verify presence at assigned muster depot via Email OTP and GPS coordinates.'}
+                              ? `Checked in at ${new Date(todayRecord?.check_in_at || '').toLocaleTimeString()} at ${assignment?.muster_point_name || 'Assigned Depot'}.`
+                              : scheduleData?.window_message || 'Verify presence at assigned muster depot via Email OTP and GPS coordinates.'}
                         </p>
                       </div>
 
@@ -1169,18 +1170,18 @@ export const WorkerDashboard: React.FC = () => {
                                             ov.override_type === 'DAY_OFF'
                                               ? '#E0F2FE'
                                               : ov.override_type === 'HOLIDAY'
-                                              ? '#FEF3C7'
-                                              : ov.override_type === 'LEAVE'
-                                              ? '#FEE2E2'
-                                              : '#ECFDF5',
+                                                ? '#FEF3C7'
+                                                : ov.override_type === 'LEAVE'
+                                                  ? '#FEE2E2'
+                                                  : '#ECFDF5',
                                           color:
                                             ov.override_type === 'DAY_OFF'
                                               ? '#0369A1'
                                               : ov.override_type === 'HOLIDAY'
-                                              ? '#92400E'
-                                              : ov.override_type === 'LEAVE'
-                                              ? '#B91C1C'
-                                              : '#065F46',
+                                                ? '#92400E'
+                                                : ov.override_type === 'LEAVE'
+                                                  ? '#B91C1C'
+                                                  : '#065F46',
                                         }}
                                       >
                                         {ov.override_type}
@@ -1430,18 +1431,18 @@ export const WorkerDashboard: React.FC = () => {
                                         rec.status === 'PRESENT'
                                           ? '#D1FAE5'
                                           : rec.status === 'REJECTED'
-                                          ? '#FEE2E2'
-                                          : rec.status === 'EXCEPTION_PENDING'
-                                          ? '#FEF3C7'
-                                          : '#F1F5F9',
+                                            ? '#FEE2E2'
+                                            : rec.status === 'EXCEPTION_PENDING'
+                                              ? '#FEF3C7'
+                                              : '#F1F5F9',
                                       color:
                                         rec.status === 'PRESENT'
                                           ? '#065F46'
                                           : rec.status === 'REJECTED'
-                                          ? '#991B1B'
-                                          : rec.status === 'EXCEPTION_PENDING'
-                                          ? '#92400E'
-                                          : '#475569',
+                                            ? '#991B1B'
+                                            : rec.status === 'EXCEPTION_PENDING'
+                                              ? '#92400E'
+                                              : '#475569',
                                     }}
                                   >
                                     {rec.status}
@@ -1952,24 +1953,46 @@ export const WorkerDashboard: React.FC = () => {
                       />
                     </div>
 
-                    <Button
-                      type="submit"
-                      variant="primary"
-                      disabled={isProcessing || otpCode.length !== 6 || countdownSeconds === 0}
-                      style={{ justifyContent: 'center', padding: '0.85rem' }}
-                    >
-                      {isProcessing ? (
-                        <>
-                          <Spinner size="sm" />
-                          <span style={{ marginLeft: '0.5rem' }}>Verifying & Checking In...</span>
-                        </>
-                      ) : (
-                        <>
-                          <LockKeyhole size={16} />
-                          <span>Verify & Check In</span>
-                        </>
-                      )}
-                    </Button>
+                    {countdownSeconds === 0 ? (
+                      <Button
+                        type="button"
+                        variant="primary"
+                        onClick={handleRequestOtp}
+                        disabled={isProcessing}
+                        style={{ justifyContent: 'center', padding: '0.85rem', width: '100%', backgroundColor: '#D97706', borderColor: '#D97706' }}
+                      >
+                        {isProcessing ? (
+                          <>
+                            <Spinner size="sm" />
+                            <span style={{ marginLeft: '0.5rem' }}>Sending Fresh Code...</span>
+                          </>
+                        ) : (
+                          <>
+                            <RefreshCw size={16} />
+                            <span style={{ marginLeft: '0.5rem' }}>Code Expired — Request Fresh Code</span>
+                          </>
+                        )}
+                      </Button>
+                    ) : (
+                      <Button
+                        type="submit"
+                        variant="primary"
+                        disabled={isProcessing || otpCode.length !== 6}
+                        style={{ justifyContent: 'center', padding: '0.85rem' }}
+                      >
+                        {isProcessing ? (
+                          <>
+                            <Spinner size="sm" />
+                            <span style={{ marginLeft: '0.5rem' }}>Verifying & Checking In...</span>
+                          </>
+                        ) : (
+                          <>
+                            <LockKeyhole size={16} />
+                            <span>Verify & Check In</span>
+                          </>
+                        )}
+                      </Button>
+                    )}
 
                     <div style={{ display: 'flex', justifyContent: 'center', marginTop: '0.2rem' }}>
                       <button

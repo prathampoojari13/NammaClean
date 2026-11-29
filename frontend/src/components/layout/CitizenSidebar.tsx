@@ -97,7 +97,7 @@ export const CitizenSidebar: React.FC<CitizenSidebarProps> = ({
       return;
     }
 
-    if (item.id === 'about' || item.path.startsWith('/welcome')) {
+    if (item.id === 'about' || item.path.startsWith('/welcome') || item.id === 'admin' || item.path === '/admin') {
       e.preventDefault();
       navigate(item.path);
       return;

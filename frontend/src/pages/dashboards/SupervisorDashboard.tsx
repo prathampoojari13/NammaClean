@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useSearchParams, useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
   ArrowRight,
@@ -49,7 +49,7 @@ import {
   SupervisorDashboardStats,
   SupervisorWorkerSummary,
 } from '../../api/supervisor';
-import { fetchReportsForReview, updateReportStatus } from '../../api/reports';
+import { fetchReportsForReview, updateReportStatus, fetchWardsForSelection } from '../../api/reports';
 import {
   fetchDrivers,
   createDriver,
@@ -144,6 +144,7 @@ const QrCodeDisplay: React.FC<{ token: string; size?: number }> = ({ token, size
 export type SupervisorTab = 'dashboard' | 'vehicles' | 'drivers' | 'reports' | 'workers' | 'attendance' | 'analytics';
 
 export const SupervisorDashboard: React.FC = () => {
+  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const urlTab = searchParams.get('tab') as SupervisorTab | null;
   const validTabs: SupervisorTab[] = ['dashboard', 'vehicles', 'drivers', 'reports', 'workers', 'attendance', 'analytics'];
@@ -161,6 +162,7 @@ export const SupervisorDashboard: React.FC = () => {
     }
   }, [searchParams, activeTab]);
   const [selectedWardId, setSelectedWardId] = useState<string>('44444444-4444-4444-4444-444444440004');
+  const [wardDisplayName, setWardDisplayName] = useState<string>('Ward 4 - Yelahanka Satellite Town');
   const [musterPoints, setMusterPoints] = useState<MusterPoint[]>([]);
   const [selectedMusterId, setSelectedMusterId] = useState<string>('');
 
@@ -229,7 +231,7 @@ export const SupervisorDashboard: React.FC = () => {
   // Worker Registration fields (pre-configured for test demonstration)
   const [workerRegFullName, setWorkerRegFullName] = useState('Pratik Gokavi');
   const [workerRegEmail, setWorkerRegEmail] = useState('pratikgokavi2007@gmail.com');
-  const [workerRegPassword, setWorkerRegPassword] = useState('CleanBangalore@2026!');
+  const [workerRegPassword, setWorkerRegPassword] = useState('');
   const [workerRegPhone, setWorkerRegPhone] = useState('+91 98450 12345');
   const [workerRegOfficialId, setWorkerRegOfficialId] = useState('BBMP-SW-042');
   const [isSubmittingWorkerReg, setIsSubmittingWorkerReg] = useState(false);
@@ -269,6 +271,18 @@ export const SupervisorDashboard: React.FC = () => {
       setCurrentUser(user);
       if (user.ward_id) {
         setSelectedWardId(user.ward_id);
+      }
+      if (user.locality) {
+        setWardDisplayName(user.locality);
+      } else if (user.ward_id) {
+        fetchWardsForSelection()
+          .then((wards) => {
+            const found = wards.find((w) => w.id === user.ward_id);
+            if (found) {
+              setWardDisplayName(found.name);
+            }
+          })
+          .catch(() => {});
       }
     } catch {
       setNotice({ type: 'danger', message: 'Official session expired or unauthorized. Please sign in again.' });
@@ -591,6 +605,9 @@ export const SupervisorDashboard: React.FC = () => {
     try {
       const list = await fetchSupervisorWorkers(wardId, workerSearchQuery, workerStatusFilter);
       setWorkersList(list);
+      if (list.length > 0 && list[0].ward_name) {
+        setWardDisplayName(list[0].ward_name);
+      }
     } catch {
       setWorkersList([]);
     } finally {
@@ -767,6 +784,10 @@ export const SupervisorDashboard: React.FC = () => {
         role={currentUser?.role === 'MUNICIPAL_ADMIN' ? 'admin' : 'supervisor'}
         activeTab={activeTab}
         onTabChange={(tab) => {
+          if (tab === 'admin') {
+            navigate('/admin');
+            return;
+          }
           if (['dashboard', 'vehicles', 'drivers', 'reports', 'workers', 'attendance', 'analytics'].includes(tab)) {
             const nextTab = tab as SupervisorTab;
             setActiveTab(nextTab);
@@ -784,8 +805,10 @@ export const SupervisorDashboard: React.FC = () => {
             selectedWardName={
               currentUser?.locality
                 ? `Ward: ${currentUser.locality}`
+                : wardDisplayName
+                ? `Ward: ${wardDisplayName}`
                 : currentUser?.ward_id
-                ? `Ward: ${selectedWardId.slice(0, 8)}`
+                ? 'Ward: Yelahanka Satellite Town (Ward 4)'
                 : 'Bengaluru (Ward Administration)'
             }
           />
@@ -935,7 +958,10 @@ export const SupervisorDashboard: React.FC = () => {
                   <Button
                     type="button"
                     variant="primary"
-                    onClick={() => setActiveTab('workers')}
+                    onClick={() => {
+                      setActiveTab('attendance');
+                      setSearchParams({ tab: 'attendance' });
+                    }}
                     style={{ fontSize: '0.85rem', padding: '0.55rem 1rem' }}
                   >
                     <QrCode size={16} />
@@ -1052,60 +1078,76 @@ export const SupervisorDashboard: React.FC = () => {
                   </div>
 
                   {/* Attendance Stats Progress */}
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.85rem' }}>
-                      <span style={{ color: '#4B5563' }}>Attendance Rate</span>
-                      <strong style={{ color: '#183B2A' }}>
-                        {rosterData && rosterData.total_count > 0
-                          ? `${Math.round((rosterData.present_count / rosterData.total_count) * 100)}%`
-                          : '0%'}
-                      </strong>
-                    </div>
+                  {(() => {
+                    const scheduledRosterTotal =
+                      supervisorStats && supervisorStats.workers_scheduled_today > 0
+                        ? supervisorStats.workers_scheduled_today
+                        : supervisorStats && supervisorStats.total_registered_workers > 0
+                        ? supervisorStats.total_registered_workers
+                        : rosterData?.total_count ?? 0;
 
-                    {/* Progress Bar */}
-                    <div
-                      style={{
-                        height: '10px',
-                        backgroundColor: '#E5E7EB',
-                        borderRadius: '999px',
-                        overflow: 'hidden',
-                      }}
-                    >
-                      <div
-                        style={{
-                          height: '100%',
-                          width: `${rosterData && rosterData.total_count > 0 ? (rosterData.present_count / rosterData.total_count) * 100 : 0}%`,
-                          backgroundColor: '#2E7D32',
-                          borderRadius: '999px',
-                          transition: 'width 0.4s ease',
-                        }}
-                      />
-                    </div>
-                  </div>
+                    const presentTotal = supervisorStats?.present_today ?? rosterData?.present_count ?? 0;
+                    const exceptionsTotal = supervisorStats?.attendance_exceptions ?? rosterData?.exception_pending_count ?? 0;
+                    const ratePercent =
+                      scheduledRosterTotal > 0
+                        ? Math.min(100, Math.round((presentTotal / scheduledRosterTotal) * 100))
+                        : 0;
 
-                  {/* Stat Pills */}
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '0.75rem' }}>
-                    <div style={{ backgroundColor: '#F8FAFC', padding: '0.75rem', borderRadius: '10px', textAlign: 'center' }}>
-                      <div style={{ fontSize: '1.25rem', fontWeight: 800, color: '#2E7D32' }}>
-                        {rosterData?.present_count ?? 0}
-                      </div>
-                      <div style={{ fontSize: '0.72rem', color: '#64748B', fontWeight: 600 }}>Present</div>
-                    </div>
+                    return (
+                      <>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.85rem' }}>
+                            <span style={{ color: '#4B5563' }}>Attendance Rate</span>
+                            <strong style={{ color: '#183B2A' }}>{ratePercent}%</strong>
+                          </div>
 
-                    <div style={{ backgroundColor: '#F8FAFC', padding: '0.75rem', borderRadius: '10px', textAlign: 'center' }}>
-                      <div style={{ fontSize: '1.25rem', fontWeight: 800, color: '#D97706' }}>
-                        {rosterData?.exception_pending_count ?? 0}
-                      </div>
-                      <div style={{ fontSize: '0.72rem', color: '#64748B', fontWeight: 600 }}>Exceptions</div>
-                    </div>
+                          {/* Progress Bar */}
+                          <div
+                            style={{
+                              height: '10px',
+                              backgroundColor: '#E5E7EB',
+                              borderRadius: '999px',
+                              overflow: 'hidden',
+                            }}
+                          >
+                            <div
+                              style={{
+                                height: '100%',
+                                width: `${ratePercent}%`,
+                                backgroundColor: '#2E7D32',
+                                borderRadius: '999px',
+                                transition: 'width 0.4s ease',
+                              }}
+                            />
+                          </div>
+                        </div>
 
-                    <div style={{ backgroundColor: '#F8FAFC', padding: '0.75rem', borderRadius: '10px', textAlign: 'center' }}>
-                      <div style={{ fontSize: '1.25rem', fontWeight: 800, color: '#1E293B' }}>
-                        {rosterData?.total_count ?? 0}
-                      </div>
-                      <div style={{ fontSize: '0.72rem', color: '#64748B', fontWeight: 600 }}>Total Roster</div>
-                    </div>
-                  </div>
+                        {/* Stat Pills */}
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '0.75rem' }}>
+                          <div style={{ backgroundColor: '#F8FAFC', padding: '0.75rem', borderRadius: '10px', textAlign: 'center' }}>
+                            <div style={{ fontSize: '1.25rem', fontWeight: 800, color: '#2E7D32' }}>
+                              {presentTotal}
+                            </div>
+                            <div style={{ fontSize: '0.72rem', color: '#64748B', fontWeight: 600 }}>Present</div>
+                          </div>
+
+                          <div style={{ backgroundColor: '#F8FAFC', padding: '0.75rem', borderRadius: '10px', textAlign: 'center' }}>
+                            <div style={{ fontSize: '1.25rem', fontWeight: 800, color: '#D97706' }}>
+                              {exceptionsTotal}
+                            </div>
+                            <div style={{ fontSize: '0.72rem', color: '#64748B', fontWeight: 600 }}>Exceptions</div>
+                          </div>
+
+                          <div style={{ backgroundColor: '#F8FAFC', padding: '0.75rem', borderRadius: '10px', textAlign: 'center' }}>
+                            <div style={{ fontSize: '1.25rem', fontWeight: 800, color: '#1E293B' }}>
+                              {scheduledRosterTotal}
+                            </div>
+                            <div style={{ fontSize: '0.72rem', color: '#64748B', fontWeight: 600 }}>Total Roster</div>
+                          </div>
+                        </div>
+                      </>
+                    );
+                  })()}
 
                   <div style={{ marginTop: 'auto', paddingTop: '0.5rem' }}>
                     <Button
@@ -1596,6 +1638,41 @@ export const SupervisorDashboard: React.FC = () => {
                               {/* Action Buttons */}
                               <td style={{ padding: '0.85rem 1rem', textAlign: 'right' }}>
                                 <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem' }}>
+                                  {/* View Location button on Live Fleet Map */}
+                                  {veh && drv.last_location ? (
+                                    <Button
+                                      type="button"
+                                      variant="outline"
+                                      onClick={() => {
+                                        setSelectedVehicle({
+                                          id: veh.id,
+                                          registration_number: veh.registration_number,
+                                          vehicle_type: veh.vehicle_type,
+                                          status: drv.duty_status === 'ON_DUTY' ? 'ON_DUTY' : 'IDLE',
+                                          latitude: drv.last_location!.latitude,
+                                          longitude: drv.last_location!.longitude,
+                                          current_location: drv.last_location,
+                                          last_seen_at: drv.last_seen_at || new Date().toISOString(),
+                                          is_stale: drv.is_stale,
+                                          ward_id: drv.ward_id || undefined,
+                                          assigned_driver_name: drv.full_name || undefined,
+                                        } as any);
+                                        setActiveTab('vehicles');
+                                        setSearchParams({ tab: 'vehicles' });
+                                      }}
+                                      style={{
+                                        fontSize: '0.75rem',
+                                        padding: '4px 8px',
+                                        color: '#065F46',
+                                        borderColor: '#86EFAC',
+                                      }}
+                                      title="Open vehicle on Live Fleet Map"
+                                    >
+                                      <MapPin size={13} />
+                                      <span>View Location</span>
+                                    </Button>
+                                  ) : null}
+
                                   <Button
                                     type="button"
                                     variant="outline"
@@ -2486,28 +2563,40 @@ export const SupervisorDashboard: React.FC = () => {
 
                             <td style={{ padding: '0.9rem 1rem' }}>
                               <div style={{ color: '#1E293B', fontWeight: 600 }}>
-                                {w.ward_name || `Ward: ${selectedWardId.slice(0, 8)}`}
+                                {w.ward_name || wardDisplayName || 'Ward 4 - Yelahanka Satellite Town'}
                               </div>
                               <div style={{ fontSize: '0.78rem', color: '#64748B' }}>
-                                {w.route_name ? `Route: ${w.route_name}` : 'No route assigned'}
+                                {w.route_name || w.assigned_route_name ? `Route: ${w.route_name || w.assigned_route_name}` : 'No route assigned'}
                               </div>
                             </td>
 
                             <td style={{ padding: '0.9rem 1.25rem' }}>
-                              {w.has_active_schedule ? (
-                                <div>
-                                  <div style={{ fontWeight: 600, color: '#183B2A' }}>
-                                    {w.shift_start_time} – {w.shift_end_time}
+                              {(() => {
+                                const hasSched = Boolean(
+                                  w.has_active_schedule ||
+                                  w.active_schedule ||
+                                  (w.shift_start_time && w.shift_end_time)
+                                );
+                                const sStart = w.shift_start_time || w.active_schedule?.shift_start_time;
+                                const sEnd = w.shift_end_time || w.active_schedule?.shift_end_time;
+                                const wStart = w.check_in_window_start || w.active_schedule?.check_in_start_time || sStart;
+                                const wEnd = w.check_in_window_end || w.active_schedule?.check_in_end_time || sEnd;
+
+                                return hasSched && sStart && sEnd ? (
+                                  <div>
+                                    <div style={{ fontWeight: 600, color: '#183B2A' }}>
+                                      {sStart} – {sEnd}
+                                    </div>
+                                    <div style={{ fontSize: '0.76rem', color: '#5A7565' }}>
+                                      Window: {wStart} – {wEnd}
+                                    </div>
                                   </div>
-                                  <div style={{ fontSize: '0.76rem', color: '#5A7565' }}>
-                                    Window: {w.check_in_window_start} – {w.check_in_window_end}
-                                  </div>
-                                </div>
-                              ) : (
-                                <span style={{ fontSize: '0.8rem', color: '#94A3B8', fontStyle: 'italic' }}>
-                                  No recurring schedule
-                                </span>
-                              )}
+                                ) : (
+                                  <span style={{ fontSize: '0.8rem', color: '#94A3B8', fontStyle: 'italic' }}>
+                                    No recurring schedule
+                                  </span>
+                                );
+                              })()}
                             </td>
 
                             <td style={{ padding: '0.9rem 1rem' }}>
@@ -2692,6 +2781,56 @@ export const SupervisorDashboard: React.FC = () => {
                     <RefreshCw size={15} />
                     <span>Refresh</span>
                   </Button>
+                </div>
+              </div>
+
+              {/* Dual Workflow Operational Guidance Card */}
+              <div
+                style={{
+                  backgroundColor: '#F0FDF4',
+                  border: '1px solid #BBF7D0',
+                  borderRadius: '12px',
+                  padding: '1rem 1.25rem',
+                  display: 'flex',
+                  gap: '1rem',
+                  alignItems: 'flex-start',
+                }}
+              >
+                <div
+                  style={{
+                    backgroundColor: '#DCFCE7',
+                    color: '#15803D',
+                    borderRadius: '8px',
+                    padding: '8px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    marginTop: '2px',
+                  }}
+                >
+                  <CalendarCheck size={20} />
+                </div>
+                <div style={{ flex: 1, fontSize: '0.82rem', color: '#166534', lineHeight: 1.5 }}>
+                  <div style={{ fontWeight: 750, fontSize: '0.9rem', marginBottom: '0.25rem', color: '#14532D' }}>
+                    Pourakarmika Roll-Call Verification Pathways
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '0.75rem', marginTop: '0.5rem' }}>
+                    <div style={{ backgroundColor: '#FFFFFF', padding: '0.75rem', borderRadius: '8px', border: '1px solid #D1FAE5' }}>
+                      <strong style={{ color: '#065F46' }}>1. On-Site Muster QR (Supervisor-Led):</strong>
+                      <div style={{ fontSize: '0.78rem', color: '#4B5563', marginTop: '2px' }}>
+                        Used when workers assemble at the physical muster depot. Click <strong>Issue 5-Min QR</strong> above to generate a short-lived, single-use QR token for worker camera scanning within the 150m depot radius.
+                      </div>
+                    </div>
+                    <div style={{ backgroundColor: '#FFFFFF', padding: '0.75rem', borderRadius: '8px', border: '1px solid #D1FAE5' }}>
+                      <strong style={{ color: '#065F46' }}>2. Worker Email OTP (Self-Service / Field Beats):</strong>
+                      <div style={{ fontSize: '0.78rem', color: '#4B5563', marginTop: '2px' }}>
+                        Used by workers assigned to direct field beats or without QR scanners. Workers sign into the Worker Portal and request a 6-digit OTP code sent to their registered email with device GPS geofence validation.
+                      </div>
+                    </div>
+                  </div>
+                  <div style={{ fontSize: '0.74rem', color: '#5A7565', marginTop: '0.45rem' }}>
+                    * Both verification pathways record directly into the official BBMP attendance register with 150m geofence validation and enforce single check-in per workday.
+                  </div>
                 </div>
               </div>
 
@@ -3136,7 +3275,7 @@ export const SupervisorDashboard: React.FC = () => {
                     onClick={() => {
                       setWorkerRegFullName('Pratik Gokavi');
                       setWorkerRegEmail('pratikgokavi2007@gmail.com');
-                      setWorkerRegPassword('CleanBangalore@2026!');
+                      setWorkerRegPassword('');
                       setWorkerRegPhone('+91 98450 12345');
                       setWorkerRegOfficialId('BBMP-SW-042');
                     }}
@@ -3307,12 +3446,48 @@ export const SupervisorDashboard: React.FC = () => {
                       style={{ width: '100%', padding: '0.65rem 0.85rem', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.88rem', boxSizing: 'border-box' }}
                     >
                       <option value="">Choose a worker...</option>
-                      {workersList.map((w) => (
-                        <option key={w.id} value={w.id}>
-                          {w.full_name || 'Worker'} ({w.official_id || w.email})
-                        </option>
-                      ))}
+                      {workersList.map((w) => {
+                        const isInactive = w.status === 'DISABLED';
+                        const hasSched = Boolean(w.has_active_schedule || w.active_schedule);
+                        const schedTime = w.active_schedule?.shift_start_time || w.shift_start_time;
+                        const statusLabel = isInactive ? '[Disabled] ' : '';
+                        const schedLabel = hasSched ? ` — Has Schedule (${schedTime})` : ' — Available (No schedule)';
+                        return (
+                          <option key={w.id} value={w.id} disabled={isInactive}>
+                            {statusLabel}{w.full_name || 'Worker'} ({w.official_id || w.email}){schedLabel}
+                          </option>
+                        );
+                      })}
                     </select>
+
+                    {selectedWorkerForSchedule && (() => {
+                      const sel = workersList.find((w) => w.id === selectedWorkerForSchedule);
+                      if (!sel) return null;
+                      const hasSched = Boolean(sel.has_active_schedule || sel.active_schedule);
+                      const schedTime = sel.active_schedule?.shift_start_time || sel.shift_start_time;
+                      const schedEnd = sel.active_schedule?.shift_end_time || sel.shift_end_time;
+                      return (
+                        <div
+                          style={{
+                            marginTop: '0.45rem',
+                            padding: '0.55rem 0.8rem',
+                            borderRadius: '8px',
+                            backgroundColor: hasSched ? '#FEF3C7' : '#F0FDF4',
+                            border: `1px solid ${hasSched ? '#FDE68A' : '#BBF7D0'}`,
+                            fontSize: '0.78rem',
+                            color: hasSched ? '#92400E' : '#166534',
+                          }}
+                        >
+                          <strong>{sel.full_name || sel.email}</strong> ({sel.official_id || 'ID Pending'}) — Status:{' '}
+                          <strong>{sel.status}</strong>
+                          <div style={{ marginTop: '2px' }}>
+                            {hasSched
+                              ? `Current recurring shift: ${schedTime}–${schedEnd}. Submitting will update this schedule.`
+                              : 'No existing recurring schedule. Worker is available for assignment.'}
+                          </div>
+                        </div>
+                      );
+                    })()}
                   </div>
 
                   <div>

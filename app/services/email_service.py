@@ -26,33 +26,52 @@ def _send_smtp_sync(to_email: str, subject: str, html_body: str, text_body: str)
         )
         return False, "SMTP server is not configured in this environment."
 
+    # Determine sender email: if SMTP_FROM_EMAIL is unconfigured or default BBMP domain,
+    # and SMTP_USERNAME is a valid email (e.g. Gmail), prefer SMTP_USERNAME to prevent 553 envelope rejection.
+    sender_email = settings.SMTP_FROM_EMAIL
+    if settings.SMTP_USERNAME and "@" in settings.SMTP_USERNAME:
+        if not sender_email or sender_email == "attendance@nammaclean.karnataka.gov.in":
+            sender_email = settings.SMTP_USERNAME
+
     msg = MIMEMultipart("alternative")
     msg["Subject"] = subject
-    msg["From"] = settings.SMTP_FROM_EMAIL
+    msg["From"] = sender_email
     msg["To"] = to_email
 
     msg.attach(MIMEText(text_body, "plain"))
     msg.attach(MIMEText(html_body, "html"))
 
+    server = None
     try:
+        timeout_seconds = 8
         if settings.SMTP_TLS:
-            server = smtplib.SMTP(settings.SMTP_HOST, settings.SMTP_PORT, timeout=10)
+            server = smtplib.SMTP(settings.SMTP_HOST, settings.SMTP_PORT, timeout=timeout_seconds)
             server.ehlo()
             server.starttls()
             server.ehlo()
         else:
-            server = smtplib.SMTP(settings.SMTP_HOST, settings.SMTP_PORT, timeout=10)
+            server = smtplib.SMTP(settings.SMTP_HOST, settings.SMTP_PORT, timeout=timeout_seconds)
 
         if settings.SMTP_USERNAME and settings.SMTP_PASSWORD:
             server.login(settings.SMTP_USERNAME, settings.SMTP_PASSWORD)
 
-        server.sendmail(settings.SMTP_FROM_EMAIL, [to_email], msg.as_string())
-        server.quit()
+        server.sendmail(sender_email, [to_email], msg.as_string())
         logger.info("[EmailService] Successfully sent email to %s via %s", to_email, settings.SMTP_HOST)
         return True, "Email delivered successfully via SMTP."
     except Exception as exc:
-        logger.warning("[EmailService] Failed to deliver email to %s: %s", to_email, str(exc))
-        return False, f"SMTP delivery failed: {str(exc)}"
+        # Never log or expose raw credential objects
+        err_msg = str(exc)
+        logger.warning("[EmailService] Failed to deliver email to %s: %s", to_email, err_msg)
+        return False, f"SMTP delivery failed: {err_msg}"
+    finally:
+        if server is not None:
+            try:
+                server.quit()
+            except Exception:
+                try:
+                    server.close()
+                except Exception:
+                    pass
 
 
 async def send_attendance_otp_email(to_email: str, otp: str, expiry_minutes: int = 5) -> Tuple[bool, str]:
