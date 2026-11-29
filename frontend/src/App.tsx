@@ -12,6 +12,7 @@ import { DriverDashboard } from './pages/dashboards/DriverDashboard';
 import { AdminDashboard } from './pages/dashboards/AdminDashboard';
 import { NotFoundPage } from './pages/NotFoundPage';
 import { apiClient } from './api/client';
+import { getDashboardPathForRole, isPublicPath } from './utils/authNavigation';
 import type { User, UserRole } from './types';
 
 const ALLOWED_CITIZEN: UserRole[] = ['CITIZEN'];
@@ -20,9 +21,99 @@ const ALLOWED_WORKER: UserRole[] = ['SANITATION_WORKER', 'DRIVER'];
 const ALLOWED_DRIVER: UserRole[] = ['DRIVER'];
 const ALLOWED_ADMIN: UserRole[] = ['MUNICIPAL_ADMIN'];
 
+export const RootRoute: React.FC = () => {
+  const [state, setState] = useState<'checking' | 'unauthenticated' | { role: UserRole }>(() => {
+    try {
+      const token = typeof window !== 'undefined' ? localStorage.getItem('nammaclean.access_token') : null;
+      if (!token) {
+        return 'unauthenticated';
+      }
+    } catch {
+      return 'unauthenticated';
+    }
+    return 'checking';
+  });
+
+  useEffect(() => {
+    if (state === 'unauthenticated') {
+      return;
+    }
+
+    const token = localStorage.getItem('nammaclean.access_token');
+    if (!token) {
+      setState('unauthenticated');
+      return;
+    }
+
+    apiClient.setToken(token);
+    let active = true;
+
+    apiClient
+      .get<User>('/users/me')
+      .then((user) => {
+        if (active) {
+          setState({ role: user.role });
+        }
+      })
+      .catch(() => {
+        if (active) {
+          apiClient.setToken(null);
+          try {
+            localStorage.removeItem('nammaclean.access_token');
+            localStorage.removeItem('nammaclean.user_role');
+          } catch {
+            // Ignore storage errors in restricted contexts
+          }
+          setState('unauthenticated');
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [state]);
+
+  if (state === 'checking') {
+    return (
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          minHeight: '100vh',
+          backgroundColor: '#0B3024',
+          color: '#FFFFFF',
+        }}
+      >
+        <div style={{ textAlign: 'center' }}>
+          <div style={{ fontSize: '1.25rem', fontWeight: 800, letterSpacing: '-0.02em', marginBottom: '0.4rem' }}>
+            NammaClean
+          </div>
+          <div style={{ fontSize: '0.85rem', color: '#74C69D' }}>Verifying session...</div>
+        </div>
+      </div>
+    );
+  }
+
+  if (state === 'unauthenticated') {
+    return <Navigate to="/login" replace />;
+  }
+
+  const destination = getDashboardPathForRole(state.role);
+  return <Navigate to={destination} replace />;
+};
+
 const RoleRoute: React.FC<{ allowed: UserRole[]; children: React.ReactElement }> = ({ allowed, children }) => {
   const location = useLocation();
-  const [state, setState] = useState<'loading' | 'allowed' | 'denied'>('loading');
+  const [state, setState] = useState<'loading' | 'allowed' | 'denied'>(() => {
+    try {
+      const token = typeof window !== 'undefined' ? localStorage.getItem('nammaclean.access_token') : null;
+      if (!token) return 'denied';
+    } catch {
+      return 'denied';
+    }
+    return 'loading';
+  });
 
   useEffect(() => {
     const token = localStorage.getItem('nammaclean.access_token');
@@ -83,8 +174,7 @@ export const App: React.FC = () => {
       if (event.persisted) {
         const token = localStorage.getItem('nammaclean.access_token');
         const path = window.location.pathname;
-        const isPublicPath = path === '/' || path === '/welcome' || path.startsWith('/login') || path === '/register';
-        if (!token && !isPublicPath) {
+        if (!token && !isPublicPath(path)) {
           window.location.replace('/login');
         }
       }
@@ -98,7 +188,7 @@ export const App: React.FC = () => {
   return (
     <BrowserRouter>
       <Routes>
-        <Route path="/" element={<CitizenDashboard />} />
+        <Route path="/" element={<RootRoute />} />
         <Route
           path="/citizen"
           element={
