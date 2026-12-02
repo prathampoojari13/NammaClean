@@ -88,14 +88,15 @@ export const LoginPage: React.FC = () => {
       apiClient.setToken(tokens.access_token);
       localStorage.setItem('nammaclean.access_token', tokens.access_token);
 
-      const user = await apiClient.get<User>('/users/me');
+      const user = tokens.user ?? (await apiClient.get<User>('/users/me'));
       const roleDestination = roleDestinations[user.role];
       if (!roleDestination) {
         throw new Error('Your account role is not recognized.');
       }
 
-      // Store in portal-scoped token storage
+      // Store in portal-scoped token storage and in-memory verified user cache
       apiClient.setToken(tokens.access_token, user.role);
+      apiClient.setCachedUser(tokens.access_token, user);
 
       if (audience !== 'citizen' && roleDestination.audience !== audience) {
         apiClient.setToken(null, user.role);
@@ -150,16 +151,16 @@ export const LoginPage: React.FC = () => {
           </Alert>
         )}
         {error && <Alert type="danger" title="Sign-in failed">{error}</Alert>}
-        <form onSubmit={handleSubmit} className="nc-login-form">
+        <form onSubmit={handleSubmit} className="nc-login-form" aria-busy={submitting}>
           <div className="nc-login-input-wrap">
             <label className="nc-visually-hidden" htmlFor="email">Email address</label>
             <Mail size={21} strokeWidth={1.8} aria-hidden="true" />
-            <input id="email" type="email" autoComplete="email" placeholder="Email Address" required value={email} onChange={(event) => setEmail(event.target.value)} />
+            <input id="email" type="email" autoComplete="email" placeholder="Email Address" required disabled={submitting} value={email} onChange={(event) => setEmail(event.target.value)} />
           </div>
           <div className="nc-login-input-wrap">
             <label className="nc-visually-hidden" htmlFor="password">Password</label>
             <LockKeyhole size={21} strokeWidth={1.8} aria-hidden="true" />
-            <input id="password" type={passwordVisible ? 'text' : 'password'} autoComplete="current-password" placeholder="Password" required value={password} onChange={(event) => setPassword(event.target.value)} />
+            <input id="password" type={passwordVisible ? 'text' : 'password'} autoComplete="current-password" placeholder="Password" required disabled={submitting} value={password} onChange={(event) => setPassword(event.target.value)} />
             <button
               className="nc-password-toggle"
               type="button"

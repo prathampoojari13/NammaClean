@@ -2,7 +2,9 @@
 Authentication and registration endpoints for NammaClean API v1.
 """
 
+import asyncio
 import logging
+import time
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -53,9 +55,11 @@ async def register_citizen_endpoint(
     - Sanitizes internal exceptions to ensure no SQL queries or credentials are leaked.
     """
     try:
+        t0 = time.perf_counter()
         user = await register_citizen(db, payload)
         await db.commit()
         await db.refresh(user)
+        logger.info("auth.register completed in %.1fms", (time.perf_counter() - t0) * 1000)
         return UserResponse.model_validate(user)
     except DuplicateEmailError as exc:
         await db.rollback()
@@ -105,6 +109,7 @@ async def login_endpoint(
     )
 
     try:
+        t0 = time.perf_counter()
         normalized_email = normalize_email(payload.email)
         plain_password = payload.password.get_secret_value()
 
@@ -114,14 +119,18 @@ async def login_endpoint(
 
         if user is None:
             # Equalize execution timing against enumeration by performing a dummy hash verification
-            verify_password(plain_password, _DUMMY_ARGON2_HASH)
+            await asyncio.to_thread(verify_password, plain_password, _DUMMY_ARGON2_HASH)
+            logger.info("auth.login failed (unknown) in %.1fms", (time.perf_counter() - t0) * 1000)
             raise generic_error
 
-        if not verify_password(plain_password, user.password_hash):
+        password_valid = await asyncio.to_thread(verify_password, plain_password, user.password_hash)
+        if not password_valid:
+            logger.info("auth.login failed (invalid_credentials) in %.1fms", (time.perf_counter() - t0) * 1000)
             raise generic_error
 
         # Permit login strictly for ACTIVE accounts
         if user.status != UserStatus.ACTIVE.value:
+            logger.info("auth.login failed (inactive) in %.1fms", (time.perf_counter() - t0) * 1000)
             raise generic_error
 
         # Issue signed HS256 access token with user UUID as subject
@@ -129,7 +138,12 @@ async def login_endpoint(
             subject=user.id,
             extra_claims={"role": user.role},
         )
-        return TokenResponse(access_token=token, token_type="bearer")
+        logger.info("auth.login succeeded in %.1fms", (time.perf_counter() - t0) * 1000)
+        return TokenResponse(
+            access_token=token,
+            token_type="bearer",
+            user=UserResponse.model_validate(user),
+        )
 
     except HTTPException:
         raise

@@ -3,6 +3,7 @@ User and registration services for NammaClean.
 Handles citizen registration and user persistence workflows.
 """
 
+import asyncio
 import uuid
 from typing import Optional
 from pydantic import SecretStr
@@ -60,7 +61,7 @@ async def register_citizen(
         if isinstance(registration_data.password, SecretStr)
         else str(registration_data.password)
     )
-    pwd_hash = hash_password(plain_password)
+    pwd_hash = await asyncio.to_thread(hash_password, plain_password)
 
     # 3. Create user entity with server-enforced role and status
     new_user = User(

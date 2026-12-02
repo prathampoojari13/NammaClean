@@ -1,4 +1,6 @@
-import type { ApiError } from '../types/index.ts';
+import type { ApiError, User } from '../types/index.ts';
+
+export const DEFAULT_REQUEST_TIMEOUT_MS = 45000;
 
 /**
  * NammaClean API Client
@@ -79,13 +81,32 @@ const getStorage = (): Storage | null => {
 export class ApiClient {
   private baseUrl: string;
   private token: string | null = null;
+  private verifiedUserCache: Map<string, User> = new Map();
 
   constructor(baseUrl: string = API_BASE_URL) {
     this.baseUrl = baseUrl.replace(/\/$/, '');
   }
 
+  setCachedUser(token: string, user: User): void {
+    if (token && user) {
+      this.verifiedUserCache.set(token, user);
+    }
+  }
+
+  getCachedUser(token: string | null): User | null {
+    if (!token) return null;
+    return this.verifiedUserCache.get(token) ?? null;
+  }
+
+  clearCachedUsers(): void {
+    this.verifiedUserCache.clear();
+  }
+
   setToken(token: string | null, roleOrScope?: string): void {
     this.token = token;
+    if (!token) {
+      this.clearCachedUsers();
+    }
     const storage = getStorage();
     if (storage) {
       try {
@@ -106,6 +127,7 @@ export class ApiClient {
             storage.setItem(getStorageKeyForScope(scope), token);
           }
         } else {
+          this.clearCachedUsers();
           storage.removeItem(TOKEN_STORAGE_KEY);
           let scope: PortalScope | null = null;
           if (roleOrScope) {
@@ -133,6 +155,7 @@ export class ApiClient {
         : null);
 
     this.setToken(null, activeScope || undefined);
+    this.clearCachedUsers();
     const storage = getStorage();
     if (storage) {
       try {
@@ -219,13 +242,40 @@ export class ApiClient {
     return headers;
   }
 
-  async request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
+  async request<T>(
+    endpoint: string,
+    options: RequestInit & { timeoutMs?: number } = {},
+  ): Promise<T> {
     const cleanEndpoint = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
     const url = `${this.baseUrl}${cleanEndpoint}`;
+    const { timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS, signal: externalSignal, ...fetchOptions } = options;
+
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    let timedOut = false;
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
+
+    if (controller && timeoutMs > 0) {
+      timeoutId = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, timeoutMs);
+    }
+
+    const onExternalAbort = () => {
+      controller?.abort();
+    };
+    if (externalSignal && controller) {
+      if (externalSignal.aborted) {
+        controller.abort();
+      } else {
+        externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+      }
+    }
 
     const config: RequestInit = {
-      ...options,
-      headers: this.getHeaders(options.headers || {}, options.body),
+      ...fetchOptions,
+      headers: this.getHeaders(fetchOptions.headers || {}, fetchOptions.body),
+      signal: controller ? controller.signal : externalSignal,
     };
 
     try {
@@ -265,6 +315,15 @@ export class ApiClient {
 
       return (await response.json()) as T;
     } catch (err: unknown) {
+      if (timedOut) {
+        throw {
+          detail: 'Request timed out. The server may be waking up or unreachable — please try again.',
+          status: 408,
+        } as ApiError;
+      }
+      if (externalSignal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+        throw err;
+      }
       if ((err as ApiError).detail) {
         throw err;
       }
@@ -272,6 +331,13 @@ export class ApiClient {
         detail: (err as Error).message || 'Failed to connect to NammaClean backend server.',
         status: 0,
       } as ApiError;
+    } finally {
+      if (timeoutId !== undefined) {
+        clearTimeout(timeoutId);
+      }
+      if (externalSignal) {
+        externalSignal.removeEventListener('abort', onExternalAbort);
+      }
     }
   }
 

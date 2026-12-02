@@ -62,6 +62,7 @@ export interface UserWardAssignment {
 export interface AuthTokens {
   access_token: string;
   token_type: string;
+  user?: User;
 }
 
 export interface Ward {

@@ -1,3 +1,4 @@
+import os
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, status
 from fastapi.exceptions import RequestValidationError
@@ -20,6 +21,9 @@ def ensure_migrations_applied() -> None:
     """
     global _migrations_applied
     if _migrations_applied:
+        return
+    if os.getenv("SKIP_STARTUP_MIGRATIONS", "").strip().lower() in ("1", "true", "yes"):
+        _migrations_applied = True
         return
 
     import logging

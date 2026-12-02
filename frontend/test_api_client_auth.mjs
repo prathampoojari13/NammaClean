@@ -156,3 +156,75 @@ test('9. Prevent cross-portal token fallback: Official route cannot resolve Work
   const workerToken = client.getTokenForAllowedRoles(['SANITATION_WORKER']);
   assert.equal(workerToken, 'worker-jwt-token-pratik');
 });
+
+test('10. Request timeout aborts stalled fetch and throws 408 ApiError instead of hanging', async () => {
+  mockStorage.clear();
+  const client = new ApiClient('http://localhost:8000/api/v1');
+  const originalFetch = globalThis.fetch;
+
+  globalThis.fetch = (_url, options) =>
+    new Promise((_resolve, reject) => {
+      options.signal.addEventListener('abort', () => {
+        const err = new Error('The operation was aborted');
+        err.name = 'AbortError';
+        reject(err);
+      });
+    });
+
+  try {
+    await assert.rejects(
+      () => client.request('/auth/login', { method: 'POST', timeoutMs: 20 }),
+      (err) => err.status === 408 && /timed out/i.test(err.detail),
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('11. In-memory verified user cache is scoped by token and cleared on logout/token clear', () => {
+  mockStorage.clear();
+  const client = new ApiClient('http://localhost:8000/api/v1');
+  const sampleUser = {
+    id: 'u-1',
+    email: 'citizen@example.com',
+    role: 'CITIZEN',
+    status: 'ACTIVE',
+    created_at: '2026-01-01T00:00:00Z',
+    updated_at: '2026-01-01T00:00:00Z',
+  };
+
+  client.setToken('token-1', 'CITIZEN');
+  client.setCachedUser('token-1', sampleUser);
+  assert.deepEqual(client.getCachedUser('token-1'), sampleUser);
+  assert.equal(client.getCachedUser('token-2'), null);
+
+  client.logout('citizen');
+  assert.equal(client.getCachedUser('token-1'), null);
+});
+
+test('12. Caller-provided AbortSignal cancellation preserves AbortError without reporting 408 timeout', async () => {
+  mockStorage.clear();
+  const client = new ApiClient('http://localhost:8000/api/v1');
+  const originalFetch = globalThis.fetch;
+  const callerController = new AbortController();
+
+  globalThis.fetch = (_url, options) =>
+    new Promise((_resolve, reject) => {
+      options.signal.addEventListener('abort', () => {
+        const err = new Error('Aborted by caller');
+        err.name = 'AbortError';
+        reject(err);
+      });
+    });
+
+  try {
+    const reqPromise = client.get('/users/me', { signal: callerController.signal });
+    callerController.abort();
+    await assert.rejects(
+      () => reqPromise,
+      (err) => err instanceof Error && err.name === 'AbortError',
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

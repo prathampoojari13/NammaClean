@@ -109,6 +109,10 @@ const RoleRoute: React.FC<{ allowed: UserRole[]; children: React.ReactElement }>
     try {
       const token = apiClient.getTokenForAllowedRoles(allowed);
       if (!token) return 'denied';
+      const cachedUser = apiClient.getCachedUser(token);
+      if (cachedUser) {
+        return allowed.includes(cachedUser.role) ? 'allowed' : 'denied';
+      }
     } catch {
       return 'denied';
     }
@@ -122,12 +126,18 @@ const RoleRoute: React.FC<{ allowed: UserRole[]; children: React.ReactElement }>
       return;
     }
     apiClient.setToken(token);
+    const cachedUser = apiClient.getCachedUser(token);
+    if (cachedUser) {
+      setState(allowed.includes(cachedUser.role) ? 'allowed' : 'denied');
+      return;
+    }
     let active = true;
 
     apiClient
       .get<User>('/users/me')
       .then((user) => {
         if (active) {
+          apiClient.setCachedUser(token, user);
           setState(allowed.includes(user.role) ? 'allowed' : 'denied');
         }
       })

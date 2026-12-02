@@ -3,9 +3,11 @@ Pydantic schemas for authentication and token responses.
 """
 
 import re
+from typing import Optional
 from pydantic import BaseModel, Field, SecretStr, ConfigDict, field_validator
 
 from app.models.user import normalize_email
+from app.schemas.user import UserResponse
 
 # RFC 5322-compliant basic email validation pattern that does not require external libraries
 EMAIL_REGEX = re.compile(r"^[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+$")
@@ -63,4 +65,8 @@ class TokenResponse(BaseModel):
     token_type: str = Field(
         default="bearer",
         description="Token authorization scheme.",
+    )
+    user: Optional[UserResponse] = Field(
+        default=None,
+        description="Authenticated user profile to avoid redundant follow-up /users/me round-trips.",
     )
