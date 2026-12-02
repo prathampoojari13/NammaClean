@@ -10,6 +10,7 @@ Unit tests for Worker Attendance Email OTP Demonstration & Security Boundaries:
 import uuid
 import unittest
 from datetime import datetime, timezone, timedelta
+from unittest.mock import patch
 from fastapi import HTTPException
 
 from app.core.config import settings
@@ -125,21 +126,33 @@ class TestAttendanceOtpDevDemonstration(unittest.TestCase):
         self.assertEqual(res.expires_in_seconds, 300)
 
     def test_production_mode_otp_concealed(self):
-        """In production environment, dev_otp MUST be None / null."""
+        """In production environment, dev_otp MUST be None / null when SMTP succeeds."""
         settings.APP_ENV = "production"
         settings.APP_DEBUG = False
+        settings.SMTP_HOST = "smtp.example.com"
 
-        res = run_sync(request_attendance_otp(current_user=self.worker_user))
+        async def mock_wait_for_success(coro, timeout=None):
+            coro.close()
+            return (True, "Delivered")
+
+        with patch("asyncio.wait_for", side_effect=mock_wait_for_success):
+            res = run_sync(request_attendance_otp(current_user=self.worker_user))
         self.assertIsInstance(res, AttendanceOtpIssueResponse)
         self.assertIsNotNone(res.challenge_id)
         self.assertIsNone(res.dev_otp, "dev_otp MUST be None in production")
 
     def test_staging_mode_otp_concealed(self):
-        """In staging environment, dev_otp MUST be None / null."""
+        """In staging environment, dev_otp MUST be None / null when SMTP succeeds."""
         settings.APP_ENV = "staging"
         settings.APP_DEBUG = True
+        settings.SMTP_HOST = "smtp.example.com"
 
-        res = run_sync(request_attendance_otp(current_user=self.worker_user))
+        async def mock_wait_for_success(coro, timeout=None):
+            coro.close()
+            return (True, "Delivered")
+
+        with patch("asyncio.wait_for", side_effect=mock_wait_for_success):
+            res = run_sync(request_attendance_otp(current_user=self.worker_user))
         self.assertIsInstance(res, AttendanceOtpIssueResponse)
         self.assertIsNotNone(res.challenge_id)
         self.assertIsNone(res.dev_otp, "dev_otp MUST be None in staging")
@@ -148,8 +161,14 @@ class TestAttendanceOtpDevDemonstration(unittest.TestCase):
         """If APP_ENV is production, dev_otp remains None even if APP_DEBUG is accidentally True."""
         settings.APP_ENV = "production"
         settings.APP_DEBUG = True
+        settings.SMTP_HOST = "smtp.example.com"
 
-        res = run_sync(request_attendance_otp(current_user=self.worker_user))
+        async def mock_wait_for_success(coro, timeout=None):
+            coro.close()
+            return (True, "Delivered")
+
+        with patch("asyncio.wait_for", side_effect=mock_wait_for_success):
+            res = run_sync(request_attendance_otp(current_user=self.worker_user))
         self.assertIsNone(res.dev_otp, "Production environment must never expose dev_otp regardless of debug flag")
 
     def test_role_authorization_rejection(self):

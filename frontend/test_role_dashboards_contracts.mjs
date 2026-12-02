@@ -341,3 +341,16 @@ test('Contract 17: Driver View Location action requires both assigned vehicle an
   assert.equal(canViewDriverLocation({ assigned_vehicle: null, last_location: { latitude: 13.08, longitude: 77.59 } }), false);
   assert.equal(canViewDriverLocation({ assigned_vehicle: { id: 'v-1' }, last_location: null }), false);
 });
+
+// Contract 18: OTP dispatch confirmation rejects unconfirmed/simulated production responses
+test('Contract 18: isOtpDispatchConfirmed requires dev_otp or DISPATCHED_SMTP_* status', () => {
+  const isOtpDispatchConfirmed = (res) => {
+    if (res.dev_otp) return true;
+    return typeof res.delivery_status === 'string' && res.delivery_status.startsWith('DISPATCHED_SMTP');
+  };
+
+  assert.equal(isOtpDispatchConfirmed({ challenge_id: 'c1', expires_in_seconds: 300, worker_email: 'w@bbmp.gov.in', message: 'ok', delivery_status: 'DISPATCHED_SMTP_smtp.gmail.com', dev_otp: null }), true);
+  assert.equal(isOtpDispatchConfirmed({ challenge_id: 'c2', expires_in_seconds: 300, worker_email: 'w@bbmp.gov.in', message: 'ok', delivery_status: 'LOCAL_DEV_SIMULATED', dev_otp: '123456' }), true);
+  assert.equal(isOtpDispatchConfirmed({ challenge_id: 'c3', expires_in_seconds: 300, worker_email: 'w@bbmp.gov.in', message: 'simulated', delivery_status: 'LOCAL_DEV_SIMULATED', dev_otp: null }), false);
+  assert.equal(isOtpDispatchConfirmed({ challenge_id: 'c4', expires_in_seconds: 300, worker_email: 'w@bbmp.gov.in', message: 'failed', delivery_status: 'SMTP_FAILED', dev_otp: null }), false);
+});

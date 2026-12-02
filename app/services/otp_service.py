@@ -190,6 +190,15 @@ class OtpManager:
         challenge.redeemed = True
         return True
 
+    def invalidate_challenge(self, challenge_id: str, worker_id: uuid.UUID) -> None:
+        """
+        Removes an undelivered challenge on email dispatch failure while preserving
+        the per-worker rate-limit cooldown timestamp.
+        """
+        challenge = self._challenges.get(challenge_id)
+        if challenge and challenge.worker_id == worker_id and not challenge.redeemed:
+            del self._challenges[challenge_id]
+
 
 # Global singleton OTP manager
 otp_manager = OtpManager()

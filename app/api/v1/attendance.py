@@ -673,9 +673,18 @@ async def request_attendance_otp(
         ) and app_env_lower not in ("production", "staging", "prod")
 
         dev_otp_val = raw_otp if is_dev_mode else None
+        smtp_host = (getattr(settings, "SMTP_HOST", None) or "").strip()
+
+        if not is_dev_mode and not smtp_host:
+            otp_manager.invalidate_challenge(challenge_id, current_user.id)
+            logger.error("SMTP_HOST is not configured in non-development environment (%s).", app_env_lower or "unknown")
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Email verification service is not configured. Please contact your supervisor.",
+            )
 
         delivery_status = "LOCAL_DEV_SIMULATED"
-        if getattr(settings, "SMTP_HOST", None):
+        if smtp_host:
             from app.services.email_service import send_attendance_otp_email
             try:
                 import asyncio
@@ -685,8 +694,9 @@ async def request_attendance_otp(
                     timeout=10.0,
                 )
                 if smtp_success:
-                    delivery_status = f"DISPATCHED_SMTP_{settings.SMTP_HOST}"
+                    delivery_status = f"DISPATCHED_SMTP_{smtp_host}"
                 else:
+                    otp_manager.invalidate_challenge(challenge_id, current_user.id)
                     logger.warning(
                         "SMTP dispatch failed for worker %s: %s",
                         current_user.id,
@@ -698,6 +708,7 @@ async def request_attendance_otp(
                         detail="Unable to deliver verification code via email server. Please notify your supervisor or try again.",
                     )
             except asyncio.TimeoutError:
+                otp_manager.invalidate_challenge(challenge_id, current_user.id)
                 logger.warning("SMTP delivery timed out after 10s for worker %s", current_user.id)
                 delivery_status = "SMTP_TIMEOUT"
                 raise HTTPException(
@@ -707,6 +718,7 @@ async def request_attendance_otp(
             except HTTPException:
                 raise
             except Exception as e:
+                otp_manager.invalidate_challenge(challenge_id, current_user.id)
                 logger.warning("Unexpected error during SMTP dispatch: %s", str(e))
                 delivery_status = "SMTP_FAILED"
                 raise HTTPException(

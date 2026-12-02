@@ -27,6 +27,7 @@ import { Spinner } from '../../components/ui/Spinner';
 import { apiClient } from '../../api/client';
 import {
   requestAttendanceOtp,
+  isOtpDispatchConfirmed,
   verifyAttendanceOtp,
   submitOtpAttendance,
   submitCheckOut,
@@ -102,6 +103,7 @@ export const WorkerDashboard: React.FC = () => {
   const [challengeId, setChallengeId] = useState<string>('');
   const [otpCode, setOtpCode] = useState('');
   const [otpError, setOtpError] = useState<string | null>(null);
+  const [otpDeliveryMessage, setOtpDeliveryMessage] = useState<string | null>(null);
   const [checkInResult, setCheckInResult] = useState<AttendanceCheckInResponse | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
   const [devOtp, setDevOtp] = useState<string | null>(null);
@@ -281,14 +283,23 @@ export const WorkerDashboard: React.FC = () => {
 
   // Step 1: Request Email OTP
   const handleRequestOtp = async () => {
+    if (isProcessing) {
+      return;
+    }
     setOtpError(null);
+    setOtpDeliveryMessage(null);
     setOtpCode('');
     setIsProcessing(true);
     setCopiedOtp(false);
     try {
       const res = await requestAttendanceOtp();
+      if (!isOtpDispatchConfirmed(res)) {
+        setOtpError(res.message || 'Verification code could not be delivered via email. Please notify your supervisor.');
+        return;
+      }
       setChallengeId(res.challenge_id);
       setDevOtp(res.dev_otp || null);
+      setOtpDeliveryMessage(res.message || 'Verification code sent to your registered email.');
       setCountdownSeconds(res.expires_in_seconds || 300);
       setRemainingAttempts(3);
       setModalStep('verify');
@@ -1777,6 +1788,9 @@ export const WorkerDashboard: React.FC = () => {
                 {/* Step 2: Verify OTP & GPS Check-In */}
                 {modalStep === 'verify' && (
                   <form onSubmit={handleVerifyAndCheckIn} style={{ display: 'flex', flexDirection: 'column', gap: '1.15rem' }}>
+                    {!devOtp && otpDeliveryMessage && (
+                      <Alert type="success">{otpDeliveryMessage}</Alert>
+                    )}
                     {/* Development-Only OTP Display Callout */}
                     {devOtp && (
                       <div

@@ -119,6 +119,17 @@ export async function requestAttendanceOtp(): Promise<AttendanceOtpIssueResponse
 }
 
 /**
+ * Confirms that the OTP request either returned a dev_otp (local dev) or
+ * confirmed SMTP acceptance for delivery (DISPATCHED_SMTP_*).
+ */
+export function isOtpDispatchConfirmed(res: AttendanceOtpIssueResponse): boolean {
+  if (res.dev_otp) {
+    return true;
+  }
+  return typeof res.delivery_status === 'string' && res.delivery_status.startsWith('DISPATCHED_SMTP');
+}
+
+/**
  * Verify the 6-digit numeric OTP.
  */
 export async function verifyAttendanceOtp(

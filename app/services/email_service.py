@@ -6,20 +6,83 @@ Integrates standard SMTP with TLS support, honest delivery status, and graceful 
 import asyncio
 import logging
 import smtplib
+import socket
+import ssl
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
-from typing import Tuple, Optional
+from typing import Tuple, Optional, Dict, Any
 
 from app.core.config import settings
 
 logger = logging.getLogger(__name__)
 
 
+def _connect_ipv4_first(host: str, port: int, timeout: float) -> socket.socket:
+    """
+    Connects to host:port preferring IPv4 (AF_INET) addresses first to avoid
+    [Errno 101] Network is unreachable in containers without IPv6 egress routing.
+    Falls back to standard dual-stack resolution if no IPv4 address is returned.
+    """
+    try:
+        ipv4_infos = socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_STREAM)
+    except socket.gaierror:
+        ipv4_infos = []
+
+    last_err: Optional[OSError] = None
+    for family, socktype, proto, _canonname, sockaddr in ipv4_infos:
+        sock = socket.socket(family, socktype, proto)
+        try:
+            sock.settimeout(timeout)
+            sock.connect(sockaddr)
+            return sock
+        except OSError as exc:
+            last_err = exc
+            sock.close()
+
+    try:
+        return socket.create_connection((host, port), timeout)
+    except OSError as exc:
+        if last_err is not None and not ipv4_infos:
+            raise last_err from exc
+        raise
+
+
+class _IPv4SMTP(smtplib.SMTP):
+    """SMTP client that prefers IPv4 sockets while preserving hostname for TLS SNI."""
+
+    def _get_socket(self, host: str, port: int, timeout: float) -> socket.socket:
+        return _connect_ipv4_first(host, port, timeout)
+
+
+class _IPv4SMTP_SSL(smtplib.SMTP_SSL):
+    """SMTP_SSL client that prefers IPv4 sockets while preserving hostname for TLS SNI."""
+
+    def _get_socket(self, host: str, port: int, timeout: float) -> socket.socket:
+        return _connect_ipv4_first(host, port, timeout)
+
+
+def check_smtp_connectivity(timeout_seconds: float = 5.0) -> Dict[str, Any]:
+    """
+    Safe, non-credentialed diagnostic checking DNS resolution and TCP connectivity
+    to the configured SMTP endpoint without sending credentials or emails.
+    """
+    host = (settings.SMTP_HOST or "").strip()
+    if not host:
+        return {"configured": False, "reachable": False, "detail": "SMTP_HOST is not configured."}
+    try:
+        sock = _connect_ipv4_first(host, settings.SMTP_PORT, timeout_seconds)
+        sock.close()
+        return {"configured": True, "reachable": True, "port": settings.SMTP_PORT}
+    except Exception as exc:
+        return {"configured": True, "reachable": False, "port": settings.SMTP_PORT, "error": type(exc).__name__}
+
+
 def _send_smtp_sync(to_email: str, subject: str, html_body: str, text_body: str) -> Tuple[bool, str]:
     """
     Synchronous SMTP dispatch. Run in a background thread via asyncio.to_thread.
     """
-    if not settings.SMTP_HOST:
+    smtp_host = (settings.SMTP_HOST or "").strip()
+    if not smtp_host:
         logger.info(
             "[EmailService] SMTP_HOST not configured. Email to %s skipped (simulated delivery in dev).",
             to_email,
@@ -44,20 +107,24 @@ def _send_smtp_sync(to_email: str, subject: str, html_body: str, text_body: str)
     server = None
     try:
         timeout_seconds = 8
-        if settings.SMTP_TLS:
-            server = smtplib.SMTP(settings.SMTP_HOST, settings.SMTP_PORT, timeout=timeout_seconds)
+        tls_context = ssl.create_default_context()
+        if settings.SMTP_PORT == 465:
+            server = _IPv4SMTP_SSL(smtp_host, settings.SMTP_PORT, timeout=timeout_seconds, context=tls_context)
             server.ehlo()
-            server.starttls()
+        elif settings.SMTP_TLS:
+            server = _IPv4SMTP(smtp_host, settings.SMTP_PORT, timeout=timeout_seconds)
+            server.ehlo()
+            server.starttls(context=tls_context)
             server.ehlo()
         else:
-            server = smtplib.SMTP(settings.SMTP_HOST, settings.SMTP_PORT, timeout=timeout_seconds)
+            server = _IPv4SMTP(smtp_host, settings.SMTP_PORT, timeout=timeout_seconds)
 
         if settings.SMTP_USERNAME and settings.SMTP_PASSWORD:
             server.login(settings.SMTP_USERNAME, settings.SMTP_PASSWORD)
 
         server.sendmail(sender_email, [to_email], msg.as_string())
-        logger.info("[EmailService] Successfully sent email to %s via %s", to_email, settings.SMTP_HOST)
-        return True, "Email delivered successfully via SMTP."
+        logger.info("[EmailService] Successfully sent email to %s via %s", to_email, smtp_host)
+        return True, "Email accepted by SMTP server for delivery."
     except Exception as exc:
         # Never log or expose raw credential objects
         err_msg = str(exc)
