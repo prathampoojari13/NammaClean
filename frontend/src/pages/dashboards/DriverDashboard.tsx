@@ -56,6 +56,7 @@ export const DriverDashboard: React.FC = () => {
 
   // Map layer toggle state: 'street' | 'satellite'
   const [mapMode, setMapMode] = useState<'street' | 'satellite'>('street');
+  const [tileError, setTileError] = useState(false);
 
   // Pre-trip vehicle checklist state
   const [checklist, setChecklist] = useState({
@@ -90,6 +91,7 @@ export const DriverDashboard: React.FC = () => {
   const driverMarkerRef = useRef<L.Marker | null>(null);
   const accuracyCircleRef = useRef<L.Circle | null>(null);
   const telemetryIntervalRef = useRef<number | null>(null);
+  const failedTilesCountRef = useRef(0);
 
   const addLog = useCallback((message: string, type: RecentLog['type'] = 'info') => {
     const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -332,6 +334,7 @@ export const DriverDashboard: React.FC = () => {
 
   // 6. Leaflet Map Lifecycle Management
   useEffect(() => {
+    if (isLoading) return;
     const container = activeTab === 'tracking' ? trackingMapContainerRef.current : mapContainerRef.current;
     if (!container) return;
 
@@ -343,7 +346,16 @@ export const DriverDashboard: React.FC = () => {
       accuracyCircleRef.current = null;
     }
 
-    const initialCenter: [number, number] = lastCoords
+    const hasValidCoords =
+      lastCoords !== null &&
+      Number.isFinite(lastCoords.latitude) &&
+      Number.isFinite(lastCoords.longitude) &&
+      lastCoords.latitude >= -90 &&
+      lastCoords.latitude <= 90 &&
+      lastCoords.longitude >= -180 &&
+      lastCoords.longitude <= 180;
+
+    const initialCenter: [number, number] = hasValidCoords
       ? [lastCoords.latitude, lastCoords.longitude]
       : [13.1331, 77.5685]; // Default Yelahanka pilot area
 
@@ -371,6 +383,21 @@ export const DriverDashboard: React.FC = () => {
       }
     );
 
+    const handleTileLoad = () => {
+      failedTilesCountRef.current = 0;
+      setTileError(false);
+    };
+    const handleTileError = () => {
+      failedTilesCountRef.current += 1;
+      if (failedTilesCountRef.current >= 4) {
+        setTileError(true);
+      }
+    };
+    streetLayer.on('load', handleTileLoad);
+    streetLayer.on('tileerror', handleTileError);
+    satelliteLayer.on('load', handleTileLoad);
+    satelliteLayer.on('tileerror', handleTileError);
+
     streetLayerRef.current = streetLayer;
     satelliteLayerRef.current = satelliteLayer;
 
@@ -389,22 +416,31 @@ export const DriverDashboard: React.FC = () => {
       resizeObserver.observe(container);
     }
     window.addEventListener('resize', onResize);
+    const rafId = typeof requestAnimationFrame !== 'undefined' ? requestAnimationFrame(onResize) : 0;
     const initialTimer = setTimeout(() => {
       map.invalidateSize({ pan: false });
-    }, 100);
+    }, 150);
 
     return () => {
+      if (rafId && typeof cancelAnimationFrame !== 'undefined') {
+        cancelAnimationFrame(rafId);
+      }
       clearTimeout(initialTimer);
       window.removeEventListener('resize', onResize);
       if (resizeObserver) {
         resizeObserver.disconnect();
       }
+      streetLayer.off('load', handleTileLoad);
+      streetLayer.off('tileerror', handleTileError);
+      satelliteLayer.off('load', handleTileLoad);
+      satelliteLayer.off('tileerror', handleTileError);
+      failedTilesCountRef.current = 0;
       map.remove();
       leafletMapRef.current = null;
       driverMarkerRef.current = null;
       accuracyCircleRef.current = null;
     };
-  }, [activeTab]);
+  }, [activeTab, isLoading]);
 
   // Handle Layer Toggle
   useEffect(() => {
@@ -425,7 +461,16 @@ export const DriverDashboard: React.FC = () => {
     const map = leafletMapRef.current;
     if (!map) return;
 
-    if (lastCoords) {
+    const hasValidCoords =
+      lastCoords !== null &&
+      Number.isFinite(lastCoords.latitude) &&
+      Number.isFinite(lastCoords.longitude) &&
+      lastCoords.latitude >= -90 &&
+      lastCoords.latitude <= 90 &&
+      lastCoords.longitude >= -180 &&
+      lastCoords.longitude <= 180;
+
+    if (hasValidCoords && lastCoords) {
       const latlng: L.LatLngExpression = [lastCoords.latitude, lastCoords.longitude];
 
       const vehicleIcon = L.divIcon({
@@ -494,10 +539,23 @@ export const DriverDashboard: React.FC = () => {
   }, [lastCoords, driverContext?.assigned_vehicle, driverContext?.duty_status, isOnDuty]);
 
   const handleRecenter = () => {
-    if (leafletMapRef.current && lastCoords) {
+    if (
+      leafletMapRef.current &&
+      lastCoords &&
+      Number.isFinite(lastCoords.latitude) &&
+      Number.isFinite(lastCoords.longitude) &&
+      lastCoords.latitude >= -90 &&
+      lastCoords.latitude <= 90 &&
+      lastCoords.longitude >= -180 &&
+      lastCoords.longitude <= 180
+    ) {
       leafletMapRef.current.setView([lastCoords.latitude, lastCoords.longitude], 16, { animate: true });
     }
   };
+
+  const isGpsStale =
+    lastCoords !== null &&
+    Date.now() - lastCoords.timestamp.getTime() > 15 * 60 * 1000;
 
   const driver = driverContext?.driver;
   const vehicle = driverContext?.assigned_vehicle;
@@ -551,8 +609,8 @@ export const DriverDashboard: React.FC = () => {
               ward?.display_name
                 ? ward.display_name
                 : currentUser?.locality
-                ? `Ward: ${currentUser.locality}`
-                : 'Ward 4 - Yelahanka Satellite Town'
+                  ? `Ward: ${currentUser.locality}`
+                  : 'Ward 4 - Yelahanka Satellite Town'
             }
           />
 
@@ -1090,11 +1148,27 @@ export const DriverDashboard: React.FC = () => {
                   </div>
 
                   {/* Leaflet Map Canvas */}
+                  {tileError && (
+                    <div style={{ padding: '0.6rem 1.5rem', backgroundColor: '#FEF2F2', color: '#991B1B', fontSize: '0.82rem', borderBottom: '1px solid #FECACA' }}>
+                      Map tiles could not be loaded. Check your network connection or switch between Street and Satellite view.
+                    </div>
+                  )}
+                  {!lastCoords && (
+                    <div style={{ padding: '0.6rem 1.5rem', backgroundColor: '#FFFBEB', color: '#92400E', fontSize: '0.82rem', borderBottom: '1px solid #FDE68A' }}>
+                      No GPS coordinates available yet. Start duty or allow browser location access to display your live vehicle position.
+                    </div>
+                  )}
+                  {lastCoords && isGpsStale && (
+                    <div style={{ padding: '0.6rem 1.5rem', backgroundColor: '#FFFBEB', color: '#92400E', fontSize: '0.82rem', borderBottom: '1px solid #FDE68A' }}>
+                      Last recorded GPS position is stale (older than 15 minutes). Showing last known location.
+                    </div>
+                  )}
                   <div
                     ref={mapContainerRef}
                     style={{
                       width: '100%',
                       height: '420px',
+                      minHeight: '360px',
                       backgroundColor: '#E2E8F0',
                       position: 'relative',
                       zIndex: 1,

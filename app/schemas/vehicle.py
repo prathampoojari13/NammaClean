@@ -4,12 +4,13 @@ Pydantic schemas for Vehicle fleet management and GPS telemetry.
 
 import uuid
 from datetime import datetime, timezone, timedelta
-from typing import Optional
+from typing import Optional, List
 from pydantic import BaseModel, Field, ConfigDict, field_validator
 from geoalchemy2.shape import to_shape
 
 from app.models.enums import VehicleStatus, VehicleType
 from app.models.vehicle import Vehicle, VehiclePosition
+from app.schemas.public_map import PublicRouteStopResponse
 
 
 class VehicleCreateRequest(BaseModel):
@@ -239,3 +240,56 @@ class VehiclePositionResponse(BaseModel):
             received_at=pos.received_at,
             is_simulated=pos.is_simulated,
         )
+
+
+class CitizenLocationPoint(BaseModel):
+    """Citizen search coordinates (never persisted by nearby query)."""
+    latitude: float
+    longitude: float
+
+
+class WardRouteSummary(BaseModel):
+    """Published collection route operating in the vehicle's assigned ward."""
+    id: uuid.UUID
+    name: str
+    route_code: Optional[str] = None
+    coordinates: Optional[List[List[float]]] = None
+    stops: List[PublicRouteStopResponse] = Field(default_factory=list)
+    is_simulated: bool = False
+
+
+class NearbyVehicleItem(BaseModel):
+    """
+    Public-safe nearby vehicle payload with distance, freshness, and ward-level published routes.
+    Omits private driver identity and vehicle registration plates.
+    Does not fabricate a direct vehicle-to-route assignment when none exists in the schema.
+    """
+    vehicle_id: uuid.UUID
+    vehicle_label: str
+    vehicle_type: str
+    latitude: float
+    longitude: float
+    distance_m: int
+    gps_updated_at: datetime
+    gps_status: str
+    is_simulated: bool
+    duty_status: str
+    ward_id: Optional[uuid.UUID] = None
+    ward_name: Optional[str] = None
+    assigned_route_id: Optional[uuid.UUID] = None
+    route_name: Optional[str] = None
+    route_code: Optional[str] = None
+    route_coordinates: Optional[List[List[float]]] = None
+    route_stops: List[PublicRouteStopResponse] = Field(default_factory=list)
+    route_assignment_source: str = "NONE"
+    ward_routes: List[WardRouteSummary] = Field(default_factory=list)
+    next_stop: Optional[PublicRouteStopResponse] = None
+    eta_minutes: Optional[int] = None
+
+
+class NearbyVehiclesResponse(BaseModel):
+    """Response payload for GET /api/v1/vehicles/nearby."""
+    citizen_location: CitizenLocationPoint
+    search_radius_m: int
+    freshness_threshold_minutes: int
+    vehicles: List[NearbyVehicleItem]
