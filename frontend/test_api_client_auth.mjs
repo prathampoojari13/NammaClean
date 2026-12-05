@@ -228,3 +228,39 @@ test('12. Caller-provided AbortSignal cancellation preserves AbortError without 
     globalThis.fetch = originalFetch;
   }
 });
+
+test('13. Network/CORS fetch failure produces distinguishable message without masking 401 errors', async () => {
+  mockStorage.clear();
+  const originalFetch = globalThis.fetch;
+  const originalWindow = globalThis.window;
+
+  globalThis.fetch = () => Promise.reject(new TypeError('Failed to fetch'));
+
+  try {
+    const prodClient = new ApiClient('https://nammaclean-backend.onrender.com/api/v1');
+    await assert.rejects(
+      () => prodClient.post('/auth/login', { email: 'a@b.com', password: 'pw' }),
+      (err) => err.status === 0 && /network error or blocked CORS/i.test(err.detail),
+    );
+
+    globalThis.window = { location: { protocol: 'https:', pathname: '/login' }, dispatchEvent: () => true };
+    const misconfiguredClient = new ApiClient('http://localhost:8000/api/v1');
+    await assert.rejects(
+      () => misconfiguredClient.post('/auth/login', { email: 'a@b.com', password: 'pw' }),
+      (err) => err.status === 0 && /VITE_API_BASE_URL/i.test(err.detail),
+    );
+
+    globalThis.fetch = async () => ({
+      ok: false,
+      status: 401,
+      json: async () => ({ detail: 'Invalid email or password.' }),
+    });
+    await assert.rejects(
+      () => prodClient.post('/auth/login', { email: 'a@b.com', password: 'wrong' }),
+      (err) => err.status === 401 && err.detail === 'Invalid email or password.',
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+    globalThis.window = originalWindow;
+  }
+});

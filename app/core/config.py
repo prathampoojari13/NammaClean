@@ -23,6 +23,9 @@ class Settings(BaseSettings):
         "http://127.0.0.1:8000",
         "https://namma-clean.vercel.app",
     ]
+    BACKEND_CORS_ORIGIN_REGEX: Optional[str] = (
+        r"^https://namma-clean-[a-z0-9-]+-pratham-7a67\.vercel\.app$"
+    )
 
     @field_validator("BACKEND_CORS_ORIGINS", mode="before")
     @classmethod

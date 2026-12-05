@@ -327,8 +327,21 @@ export class ApiClient {
       if ((err as ApiError).detail) {
         throw err;
       }
+      const isHostedHttps =
+        typeof window !== 'undefined' && window.location?.protocol === 'https:';
+      const pointsToLocalhost =
+        this.baseUrl.startsWith('http://localhost') ||
+        this.baseUrl.startsWith('http://127.0.0.1');
+      if (isHostedHttps && pointsToLocalhost) {
+        throw {
+          detail:
+            'Unable to reach the backend API: this hosted build is missing VITE_API_BASE_URL and is targeting localhost.',
+          status: 0,
+        } as ApiError;
+      }
       throw {
-        detail: (err as Error).message || 'Failed to connect to NammaClean backend server.',
+        detail:
+          'Unable to reach the NammaClean server due to a network error or blocked CORS origin. Please try again shortly.',
         status: 0,
       } as ApiError;
     } finally {
