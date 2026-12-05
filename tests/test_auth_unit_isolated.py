@@ -128,3 +128,38 @@ def test_ensure_migrations_applied_skips_when_env_flag_set(monkeypatch):
         main_mod.ensure_migrations_applied()
         mock_pre_deploy.assert_not_called()
         assert main_mod._migrations_applied is True
+
+
+@pytest.mark.asyncio
+async def test_cors_allows_production_and_scoped_vercel_preview_rejects_arbitrary_origins():
+    from httpx import AsyncClient, ASGITransport
+    from app.main import app
+
+    preview_origin = "https://namma-clean-git-feat-driver-map-citizen-nea-725674-pratham-7a67.vercel.app"
+    prod_origin = "https://namma-clean.vercel.app"
+    untrusted_origin = "https://evil-attacker.vercel.app"
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        for allowed_origin in (prod_origin, preview_origin):
+            resp = await client.options(
+                "/api/v1/auth/login",
+                headers={
+                    "Origin": allowed_origin,
+                    "Access-Control-Request-Method": "POST",
+                    "Access-Control-Request-Headers": "content-type",
+                },
+            )
+            assert resp.status_code == 200
+            assert resp.headers.get("access-control-allow-origin") == allowed_origin
+
+        blocked = await client.options(
+            "/api/v1/auth/login",
+            headers={
+                "Origin": untrusted_origin,
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "content-type",
+            },
+        )
+        assert blocked.status_code == 400
+        assert "access-control-allow-origin" not in blocked.headers

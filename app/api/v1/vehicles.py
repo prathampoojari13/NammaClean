@@ -4,26 +4,36 @@ Vehicle fleet management and GPS telemetry ingestion endpoints.
 
 import uuid
 import logging
-from datetime import datetime
-from typing import List, Optional
+from datetime import datetime, timezone, timedelta
+from typing import List, Optional, Dict
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import select
+from sqlalchemy import select, func, cast
+from sqlalchemy.orm import joinedload, selectinload
 from sqlalchemy.ext.asyncio import AsyncSession
 from geoalchemy2.elements import WKTElement
+from geoalchemy2 import Geography
+from geoalchemy2.shape import to_shape
 
 from app.api.deps import get_current_user, require_roles, verify_ward_access
+from app.core.config import settings
 from app.core.database import get_db
 from app.core.rate_limit import RateLimiter
 from app.models.enums import UserRole, UserStatus, VehicleStatus, VehicleType
 from app.models.user import User
 from app.models.ward import Ward, UserWardAssignment
 from app.models.vehicle import Vehicle, VehiclePosition, utc_now
+from app.models.route import CollectionRoute, RouteStop
+from app.schemas.public_map import PublicRouteStopResponse
 from app.schemas.vehicle import (
     VehicleCreateRequest,
     VehicleUpdateRequest,
     VehicleResponse,
     VehiclePositionCreateRequest,
     VehiclePositionResponse,
+    CitizenLocationPoint,
+    WardRouteSummary,
+    NearbyVehicleItem,
+    NearbyVehiclesResponse,
 )
 from app.schemas.simulation import PublicationUpdateRequest
 
@@ -184,6 +194,164 @@ async def list_vehicles(
     vehicles = res.scalars().all()
 
     return [VehicleResponse.from_orm_model(v) for v in vehicles]
+
+
+def _format_vehicle_label(vehicle_type: str) -> str:
+    pretty = vehicle_type.replace("_", " ").title()
+    return f"BBMP {pretty}"
+
+
+@router.get(
+    "/nearby",
+    response_model=NearbyVehiclesResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Find Nearby Active Sanitation Vehicles",
+    description="PostGIS spatial query returning published, operational vehicles within radius_m sorted by distance.",
+)
+async def get_nearby_vehicles(
+    latitude: float = Query(..., ge=-90.0, le=90.0, description="Citizen WGS 84 latitude"),
+    longitude: float = Query(..., ge=-180.0, le=180.0, description="Citizen WGS 84 longitude"),
+    radius_m: int = Query(default=2000, ge=100, le=20000, description="Search radius in metres"),
+    limit: int = Query(default=20, ge=1, le=100, description="Maximum nearby vehicles to return"),
+    include_stale: bool = Query(default=False, description="Include stale GPS vehicles if true"),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+    _rate_limit: None = Depends(fleet_rate_limiter),
+) -> NearbyVehiclesResponse:
+    """
+    Returns published, operationally eligible vehicles within `radius_m` metres
+    of `(latitude, longitude)` ordered by PostGIS geodesic distance.
+    Omits registration numbers, driver IDs, and driver personal details.
+    """
+    now = datetime.now(timezone.utc)
+    freshness_cutoff = now - timedelta(minutes=settings.VEHICLE_FRESHNESS_MINUTES)
+
+    citizen_geog = func.ST_SetSRID(func.ST_MakePoint(longitude, latitude), 4326).cast(Geography)
+    vehicle_geog = cast(Vehicle.current_location, Geography)
+    distance_expr = func.ST_Distance(vehicle_geog, citizen_geog).label("distance_m")
+
+    stmt = (
+        select(Vehicle, distance_expr)
+        .options(joinedload(Vehicle.assigned_ward))
+        .where(
+            Vehicle.is_published.is_(True),
+            Vehicle.current_location.isnot(None),
+            Vehicle.last_seen_at.isnot(None),
+            Vehicle.status.notin_([VehicleStatus.MAINTENANCE.value, VehicleStatus.OFFLINE.value]),
+            func.ST_DWithin(vehicle_geog, citizen_geog, radius_m),
+        )
+        .order_by(distance_expr.asc())
+        .limit(limit)
+    )
+    if not include_stale:
+        stmt = stmt.where(Vehicle.last_seen_at >= freshness_cutoff)
+
+    res = await db.execute(stmt)
+    rows = res.all()
+
+    # Batch-fetch active, published routes for matched wards (no N+1 queries)
+    # Note: Vehicle has no direct assigned_route_id FK, so routes are returned as ward-level routes.
+    ward_ids = {v.assigned_ward_id for v, _ in rows if v.assigned_ward_id is not None}
+    routes_by_ward: Dict[uuid.UUID, List[CollectionRoute]] = {}
+    if ward_ids:
+        route_stmt = (
+            select(CollectionRoute)
+            .options(selectinload(CollectionRoute.stops).joinedload(RouteStop.collection_point))
+            .where(
+                CollectionRoute.ward_id.in_(ward_ids),
+                CollectionRoute.is_active.is_(True),
+                CollectionRoute.is_published.is_(True),
+            )
+            .order_by(CollectionRoute.name.asc(), CollectionRoute.created_at.desc())
+        )
+        route_res = await db.execute(route_stmt)
+        for route_obj in route_res.scalars().all():
+            routes_by_ward.setdefault(route_obj.ward_id, []).append(route_obj)
+
+    items: List[NearbyVehicleItem] = []
+    for vehicle, dist_m in rows:
+        shape = to_shape(vehicle.current_location)
+        veh_lat = float(shape.y)
+        veh_lon = float(shape.x)
+        if not (-90.0 <= veh_lat <= 90.0 and -180.0 <= veh_lon <= 180.0):
+            continue
+
+        is_fresh = vehicle.last_seen_at is not None and vehicle.last_seen_at >= freshness_cutoff
+        ward_route_objs = routes_by_ward.get(vehicle.assigned_ward_id, []) if vehicle.assigned_ward_id else []
+
+        ward_routes_list: List[WardRouteSummary] = []
+        for route_obj in ward_route_objs:
+            route_coords: Optional[List[List[float]]] = None
+            if route_obj.route_path is not None:
+                route_shape = to_shape(route_obj.route_path)
+                route_coords = [list(pt) for pt in route_shape.coords]
+
+            route_stops: List[PublicRouteStopResponse] = []
+            if route_obj.stops:
+                for s in route_obj.stops:
+                    cp_name = s.collection_point.name if s.collection_point else None
+                    pt_type = s.collection_point.point_type if s.collection_point else None
+                    cp_lat = None
+                    cp_lon = None
+                    if s.collection_point and s.collection_point.location is not None:
+                        cp_shape = to_shape(s.collection_point.location)
+                        cp_lon = float(cp_shape.x)
+                        cp_lat = float(cp_shape.y)
+                    route_stops.append(
+                        PublicRouteStopResponse(
+                            stop_sequence=s.stop_sequence,
+                            collection_point_id=s.collection_point_id,
+                            collection_point_name=cp_name,
+                            point_type=pt_type,
+                            latitude=cp_lat,
+                            longitude=cp_lon,
+                            planned_arrival_offset_minutes=s.planned_arrival_offset_minutes,
+                        )
+                    )
+
+            ward_routes_list.append(
+                WardRouteSummary(
+                    id=route_obj.id,
+                    name=route_obj.name,
+                    route_code=route_obj.route_code,
+                    coordinates=route_coords,
+                    stops=route_stops,
+                    is_simulated=bool(route_obj.is_simulated),
+                )
+            )
+
+        items.append(
+            NearbyVehicleItem(
+                vehicle_id=vehicle.id,
+                vehicle_label=_format_vehicle_label(vehicle.vehicle_type),
+                vehicle_type=vehicle.vehicle_type,
+                latitude=veh_lat,
+                longitude=veh_lon,
+                distance_m=max(0, int(round(float(dist_m or 0)))),
+                gps_updated_at=vehicle.last_seen_at,
+                gps_status="LIVE" if is_fresh else "STALE",
+                is_simulated=bool(vehicle.is_simulated),
+                duty_status=vehicle.status,
+                ward_id=vehicle.assigned_ward_id,
+                ward_name=vehicle.assigned_ward.display_name if vehicle.assigned_ward else None,
+                assigned_route_id=None,
+                route_name=None,
+                route_code=None,
+                route_coordinates=None,
+                route_stops=[],
+                route_assignment_source="WARD_ROUTES" if ward_routes_list else "NONE",
+                ward_routes=ward_routes_list,
+                next_stop=None,
+                eta_minutes=None,
+            )
+        )
+
+    return NearbyVehiclesResponse(
+        citizen_location=CitizenLocationPoint(latitude=latitude, longitude=longitude),
+        search_radius_m=radius_m,
+        freshness_threshold_minutes=settings.VEHICLE_FRESHNESS_MINUTES,
+        vehicles=items,
+    )
 
 
 @router.get(

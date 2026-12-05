@@ -4,6 +4,7 @@ import {
   PublicCollectionPoint,
   PublicRoute,
   PublicMapSummary,
+  NearbyVehiclesResponse,
 } from '../types';
 
 /**
@@ -116,5 +117,25 @@ export async function fetchPilotZoneInfo(
   signal?: AbortSignal
 ): Promise<PilotZoneInfo> {
   return apiClient.get<PilotZoneInfo>('/public/map/pilot-zone', { signal });
+}
+
+export async function fetchNearbyVehicles(params: {
+  latitude: number;
+  longitude: number;
+  radiusM?: number;
+  limit?: number;
+  includeStale?: boolean;
+  signal?: AbortSignal;
+}): Promise<NearbyVehiclesResponse> {
+  const qs = new URLSearchParams({
+    latitude: String(params.latitude),
+    longitude: String(params.longitude),
+    radius_m: String(params.radiusM ?? 2000),
+    limit: String(params.limit ?? 20),
+    include_stale: String(Boolean(params.includeStale)),
+  });
+  return apiClient.get<NearbyVehiclesResponse>(`/vehicles/nearby?${qs.toString()}`, {
+    signal: params.signal,
+  });
 }
 

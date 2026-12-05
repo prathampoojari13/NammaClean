@@ -483,3 +483,46 @@ export interface DriverMeResponse {
   duty_start_time?: string | null;
 }
 
+export interface WardRouteSummary {
+  id: string;
+  name: string;
+  route_code?: string | null;
+  coordinates?: [number, number][] | null;
+  stops?: PublicRouteStop[];
+  is_simulated: boolean;
+}
+
+export interface NearbyVehicleItem {
+  vehicle_id: string;
+  vehicle_label: string;
+  vehicle_type: string;
+  latitude: number;
+  longitude: number;
+  distance_m: number;
+  gps_updated_at: string;
+  gps_status: 'LIVE' | 'STALE' | string;
+  is_simulated: boolean;
+  duty_status: string;
+  ward_id?: string | null;
+  ward_name?: string | null;
+  assigned_route_id?: string | null;
+  route_name?: string | null;
+  route_code?: string | null;
+  route_coordinates?: [number, number][] | null;
+  route_stops?: PublicRouteStop[];
+  route_assignment_source?: 'NONE' | 'WARD_ROUTES' | string;
+  ward_routes?: WardRouteSummary[];
+  next_stop?: PublicRouteStop | null;
+  eta_minutes?: number | null;
+}
+
+export interface NearbyVehiclesResponse {
+  citizen_location: {
+    latitude: number;
+    longitude: number;
+  };
+  search_radius_m: number;
+  freshness_threshold_minutes: number;
+  vehicles: NearbyVehicleItem[];
+}
+

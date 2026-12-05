@@ -8,6 +8,7 @@ import {
   fetchPublicCollectionPoints,
   fetchPublicMapSummary,
   fetchPilotZoneInfo,
+  fetchNearbyVehicles,
   PilotZoneInfo,
 } from '../../api/publicMap';
 import {
@@ -16,7 +17,19 @@ import {
   PublicCollectionPoint,
   PublicMapSummary,
   DumpingReport,
+  NearbyVehicleItem,
 } from '../../types';
+import { apiClient } from '../../api/client';
+import {
+  DEFAULT_NEARBY_RADIUS_M,
+  INACCURATE_GPS_THRESHOLD_M,
+  formatDistanceMeters,
+  normalizeGeolocationError,
+  sortNearbyVehiclesByDistance,
+  toLeafletRouteLatLngs,
+  buildPublicFallbackNearbyVehicles,
+  synchronizeSelectedNearbyVehicle,
+} from '../../utils/nearbyTracking';
 import { Spinner } from '../ui/Spinner';
 import { hasCurrentVehicleSignal } from '../../utils/publicMapFreshness';
 import { BENGALURU_LOCALITIES, LocalityOption } from '../../utils/localities';
@@ -221,6 +234,7 @@ export const PublicVehicleMap: React.FC<PublicVehicleMapProps> = ({
   const routesLayerRef = useRef<L.LayerGroup | null>(null);
   const pilotLayerRef = useRef<L.LayerGroup | null>(null);
   const complaintsLayerRef = useRef<L.LayerGroup | null>(null);
+  const nearbyRouteLayerRef = useRef<L.LayerGroup | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   const selectedVehicleRef = useRef(selectedVehicle);
   const hasAutoSelectedVehicleRef = useRef(false);
@@ -260,6 +274,28 @@ export const PublicVehicleMap: React.FC<PublicVehicleMapProps> = ({
   const userLocationRef = useRef(userLocation);
   const isArrivalAlertsEnabledRef = useRef(isArrivalAlertsEnabled);
 
+  // Find Nearby Vehicles & Route Visualization states
+  const [nearbyPanelOpen, setNearbyPanelOpen] = useState(false);
+  const [isPickingLocation, setIsPickingLocation] = useState(false);
+  const [nearbyRadiusM, setNearbyRadiusM] = useState<number>(DEFAULT_NEARBY_RADIUS_M);
+  const [nearbyVehicles, setNearbyVehicles] = useState<NearbyVehicleItem[]>([]);
+  const [nearbyLoading, setNearbyLoading] = useState(false);
+  const [nearbyError, setNearbyError] = useState<string | null>(null);
+  const [nearbyNotice, setNearbyNotice] = useState<string | null>(null);
+  const [hasQueriedNearby, setHasQueriedNearby] = useState(false);
+  const [selectedNearbyVehicle, setSelectedNearbyVehicle] = useState<NearbyVehicleItem | null>(null);
+  const isPickingLocationRef = useRef(isPickingLocation);
+  const nearbyRadiusMRef = useRef(nearbyRadiusM);
+  const nearbyAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    isPickingLocationRef.current = isPickingLocation;
+  }, [isPickingLocation]);
+
+  useEffect(() => {
+    nearbyRadiusMRef.current = nearbyRadiusM;
+  }, [nearbyRadiusM]);
+
   useEffect(() => {
     userLocationRef.current = userLocation;
   }, [userLocation]);
@@ -281,9 +317,100 @@ export const PublicVehicleMap: React.FC<PublicVehicleMapProps> = ({
     return r * c;
   };
 
+  const placeCitizenMarker = useCallback((lat: number, lng: number, accuracy: number) => {
+    const map = mapInstanceRef.current;
+    if (!map) return;
+
+    if (!userMarkerRef.current) {
+      const userIcon = L.divIcon({
+        className: 'custom-citizen-pin',
+        html: `
+          <div style="position: relative; width: 22px; height: 22px;">
+            <div style="position: absolute; inset: 0; border-radius: 50%; background: #3B82F6; opacity: 0.35;"></div>
+            <div style="position: absolute; inset: 4px; border-radius: 50%; background: #2563EB; border: 2px solid #FFFFFF; box-shadow: 0 2px 5px rgba(0,0,0,0.35);"></div>
+          </div>
+        `,
+        iconSize: [22, 22],
+        iconAnchor: [11, 11],
+      });
+      const marker = L.marker([lat, lng], { icon: userIcon, zIndexOffset: 1000 }).addTo(map);
+      marker.bindPopup(`<strong>My Location</strong><br>Accuracy: ±${Math.round(accuracy)}m`);
+      userMarkerRef.current = marker;
+
+      const circle = L.circle([lat, lng], {
+        radius: Math.min(accuracy, 200),
+        color: '#3B82F6',
+        fillColor: '#93C5FD',
+        fillOpacity: 0.15,
+        weight: 1,
+      }).addTo(map);
+      userCircleRef.current = circle;
+    } else {
+      userMarkerRef.current.setLatLng([lat, lng]);
+      userMarkerRef.current.setPopupContent(`<strong>My Location</strong><br>Accuracy: ±${Math.round(accuracy)}m`);
+      if (userCircleRef.current) {
+        userCircleRef.current.setLatLng([lat, lng]);
+        userCircleRef.current.setRadius(Math.min(accuracy, 200));
+      }
+    }
+
+    map.flyTo([lat, lng], 15, { duration: 1.0 });
+  }, []);
+
+  const queryNearbyVehicles = useCallback(
+    async (lat: number, lng: number, radiusM: number) => {
+      nearbyAbortRef.current?.abort();
+      const controller = new AbortController();
+      nearbyAbortRef.current = controller;
+
+      setNearbyLoading(true);
+      setNearbyError(null);
+      setNearbyNotice(null);
+      setHasQueriedNearby(true);
+
+      try {
+        let nextVehicles: NearbyVehicleItem[];
+        if (apiClient.getToken()) {
+          const resp = await fetchNearbyVehicles({
+            latitude: lat,
+            longitude: lng,
+            radiusM,
+            signal: controller.signal,
+          });
+          if (controller.signal.aborted) return;
+          nextVehicles = sortNearbyVehiclesByDistance(resp.vehicles);
+        } else {
+          nextVehicles = buildPublicFallbackNearbyVehicles(lat, lng, radiusM, vehicles);
+        }
+        setNearbyVehicles(nextVehicles);
+        setSelectedNearbyVehicle((prev) => {
+          const synced = synchronizeSelectedNearbyVehicle(prev, nextVehicles);
+          if (synced.removed) {
+            setNearbyNotice('Previously selected vehicle is no longer within the active search results.');
+          }
+          return synced.vehicle;
+        });
+      } catch (err: unknown) {
+        if (err instanceof Error && err.name === 'AbortError') return;
+        setNearbyError(errorMessage(err));
+        setNearbyVehicles([]);
+      } finally {
+        if (!controller.signal.aborted) {
+          setNearbyLoading(false);
+        }
+      }
+    },
+    [vehicles]
+  );
+
+  const queryNearbyVehiclesRef = useRef(queryNearbyVehicles);
+  useEffect(() => {
+    queryNearbyVehiclesRef.current = queryNearbyVehicles;
+  }, [queryNearbyVehicles]);
+
   const handleLocateMe = useCallback(() => {
     if (!navigator.geolocation) {
-      setLocationNotice('Geolocation is not supported by your browser.');
+      setLocationNotice('Geolocation is not supported by your browser. You can pick a location on the map instead.');
       return;
     }
     setIsLocatingUser(true);
@@ -297,55 +424,21 @@ export const PublicVehicleMap: React.FC<PublicVehicleMapProps> = ({
 
         setUserLocation({ lat, lng, accuracy });
         setIsLocatingUser(false);
-
-        const map = mapInstanceRef.current;
-        if (!map) return;
-
-        if (!userMarkerRef.current) {
-          const userIcon = L.divIcon({
-            className: 'custom-citizen-pin',
-            html: `
-              <div style="position: relative; width: 22px; height: 22px;">
-                <div style="position: absolute; inset: 0; border-radius: 50%; background: #3B82F6; opacity: 0.35;"></div>
-                <div style="position: absolute; inset: 4px; border-radius: 50%; background: #2563EB; border: 2px solid #FFFFFF; box-shadow: 0 2px 5px rgba(0,0,0,0.35);"></div>
-              </div>
-            `,
-            iconSize: [22, 22],
-            iconAnchor: [11, 11],
-          });
-          const marker = L.marker([lat, lng], { icon: userIcon, zIndexOffset: 1000 }).addTo(map);
-          marker.bindPopup(`<strong>My Location</strong><br>Accuracy: ±${Math.round(accuracy)}m`);
-          userMarkerRef.current = marker;
-
-          const circle = L.circle([lat, lng], {
-            radius: Math.min(accuracy, 200),
-            color: '#3B82F6',
-            fillColor: '#93C5FD',
-            fillOpacity: 0.15,
-            weight: 1,
-          }).addTo(map);
-          userCircleRef.current = circle;
-        } else {
-          userMarkerRef.current.setLatLng([lat, lng]);
-          if (userCircleRef.current) {
-            userCircleRef.current.setLatLng([lat, lng]);
-            userCircleRef.current.setRadius(Math.min(accuracy, 200));
-          }
+        if (accuracy > INACCURATE_GPS_THRESHOLD_M) {
+          setLocationNotice(`Low GPS accuracy (±${Math.round(accuracy)}m). You can refine by picking a pin on the map.`);
         }
-
-        map.flyTo([lat, lng], 15, { duration: 1.2 });
+        placeCitizenMarker(lat, lng, accuracy);
+        if (nearbyPanelOpen) {
+          queryNearbyVehicles(lat, lng, nearbyRadiusM);
+        }
       },
       (err) => {
         setIsLocatingUser(false);
-        if (err.code === err.PERMISSION_DENIED) {
-          setLocationNotice('Location permission denied. Please enable GPS in browser.');
-        } else {
-          setLocationNotice('Could not acquire GPS fix. Try again.');
-        }
+        setLocationNotice(normalizeGeolocationError(err));
       },
-      { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 }
+      { enableHighAccuracy: false, timeout: 10000, maximumAge: 60000 }
     );
-  }, []);
+  }, [nearbyPanelOpen, nearbyRadiusM, placeCitizenMarker, queryNearbyVehicles]);
 
   const handleToggleArrivalAlerts = () => {
     if (!isArrivalAlertsEnabled) {
@@ -387,12 +480,14 @@ export const PublicVehicleMap: React.FC<PublicVehicleMapProps> = ({
     const pilotLayer = L.layerGroup().addTo(map);
     const markersLayer = L.layerGroup().addTo(map);
     const complaintsLayer = L.layerGroup().addTo(map);
+    const nearbyRouteLayer = L.layerGroup().addTo(map);
 
     mapInstanceRef.current = map;
     routesLayerRef.current = routesLayer;
     pilotLayerRef.current = pilotLayer;
     markersLayerRef.current = markersLayer;
     complaintsLayerRef.current = complaintsLayer;
+    nearbyRouteLayerRef.current = nearbyRouteLayer;
 
     // 1. Street layer with smooth buffer and viewport-idle rendering
     const streetLayer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
@@ -440,6 +535,18 @@ export const PublicVehicleMap: React.FC<PublicVehicleMapProps> = ({
 
     satelliteTileLayerRef.current = satelliteLayer;
 
+    const onMapClick = (e: L.LeafletMouseEvent) => {
+      if (!isPickingLocationRef.current) return;
+      const { lat, lng } = e.latlng;
+      setIsPickingLocation(false);
+      setLocationNotice(null);
+      setUserLocation({ lat, lng, accuracy: 25 });
+      placeCitizenMarker(lat, lng, 25);
+      setSelectedNearbyVehicle(null);
+      queryNearbyVehiclesRef.current(lat, lng, nearbyRadiusMRef.current);
+    };
+    map.on('click', onMapClick);
+
     const onResize = () => map.invalidateSize({ pan: false });
     const resizeObserver = new ResizeObserver(onResize);
     resizeObserver.observe(mapContainerRef.current);
@@ -447,6 +554,7 @@ export const PublicVehicleMap: React.FC<PublicVehicleMapProps> = ({
     const initialResize = window.requestAnimationFrame(onResize);
 
     return () => {
+      map.off('click', onMapClick);
       window.removeEventListener('resize', onResize);
       resizeObserver.disconnect();
       window.cancelAnimationFrame(initialResize);
@@ -458,6 +566,8 @@ export const PublicVehicleMap: React.FC<PublicVehicleMapProps> = ({
       pilotLayerRef.current = null;
       markersLayerRef.current = null;
       complaintsLayerRef.current = null;
+      nearbyRouteLayerRef.current = null;
+      nearbyAbortRef.current?.abort();
     };
   }, []);
 
@@ -856,6 +966,92 @@ export const PublicVehicleMap: React.FC<PublicVehicleMapProps> = ({
     }
   }, [routes, points, vehicles, selectedVehicle, onVehicleSelect, telemetrySource, freshnessMinutes, freshnessClock, wardId]);
 
+  // Render Nearby Vehicles, Search Radius & Selected Route Visualization
+  useEffect(() => {
+    const map = mapInstanceRef.current;
+    const nearbyLayer = nearbyRouteLayerRef.current;
+    if (!map || !nearbyLayer) return;
+
+    nearbyLayer.clearLayers();
+    if (!nearbyPanelOpen) return;
+
+    const bounds = L.latLngBounds([]);
+    if (userLocation && isValidMapCoordinate(userLocation.lat, userLocation.lng)) {
+      bounds.extend([userLocation.lat, userLocation.lng]);
+      const radiusCircle = L.circle([userLocation.lat, userLocation.lng], {
+        radius: nearbyRadiusM,
+        color: '#2563EB',
+        weight: 1.5,
+        dashArray: '5, 5',
+        fillColor: '#3B82F6',
+        fillOpacity: 0.06,
+      });
+      nearbyLayer.addLayer(radiusCircle);
+    }
+
+    nearbyVehicles.forEach((nv) => {
+      if (!isValidMapCoordinate(nv.latitude, nv.longitude)) return;
+      const isSelected = selectedNearbyVehicle?.vehicle_id === nv.vehicle_id;
+      const isFresh = nv.gps_status === 'LIVE';
+      const marker = L.marker([nv.latitude, nv.longitude], {
+        icon: createVehicleIcon(nv.is_simulated, isFresh, isSelected),
+        zIndexOffset: isSelected ? 1200 : 500,
+      });
+      marker.on('click', () => {
+        setSelectedNearbyVehicle(nv);
+      });
+      marker.bindPopup(`
+        <div style="font-family: inherit; font-size: 0.85rem; line-height: 1.4;">
+          <strong>${escapeHtml(nv.vehicle_label)}</strong><br/>
+          Distance: <strong>${escapeHtml(formatDistanceMeters(nv.distance_m))}</strong><br/>
+          Status: ${escapeHtml(nv.duty_status === 'IDLE' ? 'Idle (not actively collecting)' : formatStatus(nv.duty_status))} (${escapeHtml(nv.gps_status)}${nv.is_simulated ? ' • Simulated' : ''})<br/>
+          ${nv.ward_routes && nv.ward_routes.length > 0 ? `Routes in ward: ${nv.ward_routes.length}<br/>` : ''}
+          ETA: ETA unavailable
+        </div>
+      `);
+      nearbyLayer.addLayer(marker);
+      bounds.extend([nv.latitude, nv.longitude]);
+    });
+
+    if (selectedNearbyVehicle) {
+      const wardRoutes = selectedNearbyVehicle.ward_routes || [];
+      wardRoutes.forEach((wr) => {
+        const routeLatLngs = toLeafletRouteLatLngs(wr.coordinates);
+        if (routeLatLngs.length > 0) {
+          const routeLine = L.polyline(routeLatLngs, {
+            color: '#2563EB',
+            weight: 4,
+            opacity: 0.75,
+            dashArray: '8, 6',
+          });
+          routeLine.bindPopup(`<strong>Ward route: ${escapeHtml(wr.name)}</strong><br/><small>Published route in ${escapeHtml(selectedNearbyVehicle.ward_name || 'this ward')}</small>`);
+          nearbyLayer.addLayer(routeLine);
+          routeLatLngs.forEach((pt) => bounds.extend(pt));
+        }
+
+        (wr.stops || []).forEach((stop) => {
+          if (!isValidMapCoordinate(stop.latitude, stop.longitude)) return;
+          const stopIcon = L.divIcon({
+            className: 'nc-route-stop-pin',
+            html: `<div style="width:22px;height:22px;border-radius:50%;background:#1D4ED8;color:#fff;font-size:11px;font-weight:700;display:flex;align-items:center;justify-content:center;border:2px solid #fff;box-shadow:0 2px 5px rgba(0,0,0,0.3);">${stop.stop_sequence}</div>`,
+            iconSize: [22, 22],
+            iconAnchor: [11, 11],
+          });
+          const stopMarker = L.marker([stop.latitude!, stop.longitude!], { icon: stopIcon });
+          stopMarker.bindPopup(
+            `<strong>${escapeHtml(wr.name)} — Stop #${stop.stop_sequence}</strong><br/>${escapeHtml(stop.collection_point_name || 'Collection Point')}`
+          );
+          nearbyLayer.addLayer(stopMarker);
+          bounds.extend([stop.latitude!, stop.longitude!]);
+        });
+      });
+
+      if (bounds.isValid()) {
+        map.fitBounds(bounds.pad(0.15), { maxZoom: 16 });
+      }
+    }
+  }, [nearbyPanelOpen, userLocation, nearbyRadiusM, nearbyVehicles, selectedNearbyVehicle]);
+
   // Render Pilot Zone Boundary Highlight Layer
   useEffect(() => {
     const pilotLayer = pilotLayerRef.current;
@@ -1087,6 +1283,32 @@ export const PublicVehicleMap: React.FC<PublicVehicleMapProps> = ({
                 </option>
               ))}
             </select>
+
+            {/* Find Nearby Vehicles Button */}
+            <button
+              type="button"
+              onClick={() => {
+                setNearbyPanelOpen((open) => !open);
+                setIsPickingLocation(false);
+              }}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '0.35rem',
+                backgroundColor: nearbyPanelOpen ? '#183B2A' : '#FFFFFF',
+                color: nearbyPanelOpen ? '#FFFFFF' : '#183B2A',
+                border: '1px solid #183B2A',
+                borderRadius: '8px',
+                padding: '4px 10px',
+                fontSize: '0.8rem',
+                fontWeight: 700,
+                cursor: 'pointer',
+              }}
+              title="Find active sanitation vehicles near your location"
+            >
+              <MapPin size={13} />
+              <span>Find Nearby Vehicles</span>
+            </button>
 
             {/* My Location GPS Button */}
             <button
@@ -1393,6 +1615,212 @@ export const PublicVehicleMap: React.FC<PublicVehicleMapProps> = ({
                 ×
               </button>
             </div>
+          )}
+
+          {/* Citizen Nearby Vehicle Tracking & Route Visualization Panel */}
+          {nearbyPanelOpen && (
+            <section
+              aria-label="Find Nearby Vehicles"
+              style={{
+                backgroundColor: '#FFFFFF',
+                border: '1px solid #D5E3D7',
+                borderRadius: '12px',
+                padding: '1rem 1.15rem',
+                marginBottom: '0.75rem',
+                boxShadow: '0 2px 8px rgba(0,0,0,0.04)',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.75rem', flexWrap: 'wrap', marginBottom: '0.75rem' }}>
+                <div>
+                  <h3 style={{ margin: 0, fontSize: '0.98rem', fontWeight: 800, color: '#183B2A' }}>
+                    Find Nearby Sanitation Vehicles
+                  </h3>
+                  <p style={{ margin: '0.2rem 0 0', fontSize: '0.8rem', color: '#4B5563' }}>
+                    Share your location once or pick a spot on the map to find active vehicles nearby. Your coordinates are not saved.
+                  </p>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                  <select
+                    aria-label="Search radius"
+                    value={nearbyRadiusM}
+                    onChange={(e) => {
+                      const nextRadius = Number(e.target.value);
+                      setNearbyRadiusM(nextRadius);
+                      if (userLocation) {
+                        queryNearbyVehicles(userLocation.lat, userLocation.lng, nextRadius);
+                      }
+                    }}
+                    style={{
+                      padding: '5px 8px',
+                      borderRadius: '8px',
+                      border: '1px solid #CBD5E1',
+                      fontSize: '0.8rem',
+                      fontWeight: 600,
+                      color: '#183B2A',
+                    }}
+                  >
+                    <option value={1000}>Within 1 km</option>
+                    <option value={2000}>Within 2 km</option>
+                    <option value={5000}>Within 5 km</option>
+                  </select>
+                  <button
+                    type="button"
+                    onClick={handleLocateMe}
+                    disabled={isLocatingUser}
+                    style={{
+                      padding: '5px 11px',
+                      borderRadius: '8px',
+                      border: 'none',
+                      backgroundColor: '#1B4D3E',
+                      color: '#FFFFFF',
+                      fontSize: '0.8rem',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {isLocatingUser ? 'Detecting GPS…' : userLocation ? 'Refresh GPS' : 'Use My GPS Location'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsPickingLocation((prev) => !prev)}
+                    style={{
+                      padding: '5px 11px',
+                      borderRadius: '8px',
+                      border: '1px solid #CBD5E1',
+                      backgroundColor: isPickingLocation ? '#EFF6FF' : '#FFFFFF',
+                      color: isPickingLocation ? '#1D4ED8' : '#183B2A',
+                      fontSize: '0.8rem',
+                      fontWeight: 650,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {isPickingLocation ? 'Click Map to Set Pin…' : 'Pick Location on Map'}
+                  </button>
+                </div>
+              </div>
+
+              {isPickingLocation && (
+                <div style={{ backgroundColor: '#EFF6FF', border: '1px solid #BFDBFE', color: '#1E40AF', borderRadius: '8px', padding: '0.5rem 0.75rem', fontSize: '0.8rem', marginBottom: '0.65rem' }}>
+                  Click anywhere on the map below to set your search location.
+                </div>
+              )}
+
+              {nearbyError && (
+                <div style={{ backgroundColor: '#FEF2F2', border: '1px solid #FECACA', color: '#991B1B', borderRadius: '8px', padding: '0.55rem 0.75rem', fontSize: '0.8rem', marginBottom: '0.65rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span>{nearbyError}</span>
+                  {userLocation && (
+                    <button
+                      type="button"
+                      onClick={() => queryNearbyVehicles(userLocation.lat, userLocation.lng, nearbyRadiusM)}
+                      style={{ background: 'none', border: '1px solid #991B1B', borderRadius: '6px', color: '#991B1B', padding: '2px 8px', fontSize: '0.75rem', fontWeight: 700, cursor: 'pointer' }}
+                    >
+                      Retry
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {nearbyNotice && !nearbyError && (
+                <div style={{ backgroundColor: '#FFFBEB', border: '1px solid #FDE68A', color: '#92400E', borderRadius: '8px', padding: '0.55rem 0.75rem', fontSize: '0.8rem', marginBottom: '0.65rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span>{nearbyNotice}</span>
+                  <button
+                    type="button"
+                    onClick={() => setNearbyNotice(null)}
+                    style={{ background: 'none', border: 'none', color: '#92400E', cursor: 'pointer', fontWeight: 700 }}
+                  >
+                    ×
+                  </button>
+                </div>
+              )}
+
+              {nearbyLoading && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.83rem', color: '#4B5563', padding: '0.4rem 0' }}>
+                  <Spinner size="sm" />
+                  <span>Searching for active vehicles within {formatDistanceMeters(nearbyRadiusM)}…</span>
+                </div>
+              )}
+
+              {!nearbyLoading && selectedNearbyVehicle && (
+                <div style={{ backgroundColor: '#F8FAFC', border: '1px solid #CBD5E1', borderRadius: '10px', padding: '0.85rem 1rem' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '0.5rem' }}>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedNearbyVehicle(null)}
+                      style={{ background: 'none', border: '1px solid #CBD5E1', borderRadius: '6px', padding: '3px 9px', fontSize: '0.78rem', fontWeight: 700, color: '#183B2A', cursor: 'pointer' }}
+                    >
+                      ← Back to Nearby Vehicles
+                    </button>
+                    <span style={{ fontSize: '0.75rem', fontWeight: 700, color: selectedNearbyVehicle.gps_status === 'LIVE' ? '#15803D' : '#B45309' }}>
+                      {selectedNearbyVehicle.gps_status}{selectedNearbyVehicle.is_simulated ? ' • Demo' : ''} • Updated {formatAgo(new Date(selectedNearbyVehicle.gps_updated_at))}
+                    </span>
+                  </div>
+                  <div style={{ fontWeight: 800, fontSize: '0.95rem', color: '#0F172A' }}>
+                    {selectedNearbyVehicle.vehicle_label}
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '0.5rem', marginTop: '0.55rem', fontSize: '0.8rem', color: '#334155' }}>
+                    <div><strong>Distance to vehicle:</strong> {formatDistanceMeters(selectedNearbyVehicle.distance_m)}</div>
+                    <div><strong>Status:</strong> {selectedNearbyVehicle.duty_status === 'IDLE' ? 'Idle (not actively collecting)' : formatStatus(selectedNearbyVehicle.duty_status)}</div>
+                    <div><strong>Vehicle route assignment:</strong> No direct vehicle-to-route assignment recorded</div>
+                    <div><strong>Next stop:</strong> Unavailable</div>
+                    <div><strong>ETA:</strong> {selectedNearbyVehicle.eta_minutes != null ? `${selectedNearbyVehicle.eta_minutes} min` : 'ETA unavailable'}</div>
+                  </div>
+                  {selectedNearbyVehicle.ward_routes && selectedNearbyVehicle.ward_routes.length > 0 ? (
+                    <div style={{ marginTop: '0.55rem', fontSize: '0.78rem', color: '#334155' }}>
+                      <strong>Routes in this ward ({selectedNearbyVehicle.ward_name || 'Assigned ward'}):</strong>{' '}
+                      {selectedNearbyVehicle.ward_routes.map((wr) => wr.route_code ? `${wr.name} (${wr.route_code})` : wr.name).join(', ')}
+                      <div style={{ marginTop: '0.2rem', fontSize: '0.74rem', color: '#64748B' }}>
+                        Ward-level published routes are shown for reference and do not confirm which route this specific vehicle is following. Turn-by-turn road routing is unavailable.
+                      </div>
+                    </div>
+                  ) : (
+                    <p style={{ margin: '0.5rem 0 0', fontSize: '0.76rem', color: '#64748B' }}>
+                      No published route geometry is available for this vehicle or its ward. Straight-line distance is shown; turn-by-turn road routing is unavailable.
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {!nearbyLoading && !selectedNearbyVehicle && hasQueriedNearby && nearbyVehicles.length === 0 && !nearbyError && (
+                <div style={{ fontSize: '0.82rem', color: '#4B5563', padding: '0.4rem 0' }}>
+                  No live operational vehicles found within {formatDistanceMeters(nearbyRadiusM)}. Try widening the search radius or picking another location on the map.
+                </div>
+              )}
+
+              {!nearbyLoading && !selectedNearbyVehicle && nearbyVehicles.length > 0 && (
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(230px, 1fr))', gap: '0.6rem', marginTop: '0.35rem' }}>
+                  {nearbyVehicles.map((nv) => (
+                    <button
+                      key={nv.vehicle_id}
+                      type="button"
+                      onClick={() => setSelectedNearbyVehicle(nv)}
+                      style={{
+                        textAlign: 'left',
+                        padding: '0.7rem 0.85rem',
+                        borderRadius: '10px',
+                        border: '1px solid #D5E3D7',
+                        backgroundColor: '#F8FAF8',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
+                        <strong style={{ fontSize: '0.86rem', color: '#183B2A' }}>{nv.vehicle_label}</strong>
+                        <span style={{ fontSize: '0.78rem', fontWeight: 800, color: '#1D4ED8' }}>
+                          {formatDistanceMeters(nv.distance_m)}
+                        </span>
+                      </div>
+                      <div style={{ fontSize: '0.76rem', color: '#475569', marginTop: '0.25rem' }}>
+                        {nv.duty_status === 'IDLE' ? 'Idle (not actively collecting)' : formatStatus(nv.duty_status)} • {nv.gps_status}{nv.is_simulated ? ' (Simulated telemetry)' : ''} • {formatAgo(new Date(nv.gps_updated_at))}
+                      </div>
+                      <div style={{ fontSize: '0.75rem', color: '#334155', marginTop: '0.2rem' }}>
+                        {nv.ward_routes && nv.ward_routes.length > 0
+                          ? `Routes in this ward: ${nv.ward_routes.length}`
+                          : 'No published ward routes'} • ETA unavailable
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </section>
           )}
 
           {/* Real-time Proximity / Distance & ETA honest status strip */}
