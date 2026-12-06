@@ -109,7 +109,11 @@ async def test_unverified_otp_challenge_cannot_check_in(
     w_token = create_access_token(subject=worker.id)
     headers = {"Authorization": f"Bearer {w_token}"}
 
-    with patch("app.services.email_service.send_attendance_otp_email", new_callable=AsyncMock):
+    with patch(
+        "app.services.email_service.send_attendance_otp_email",
+        new_callable=AsyncMock,
+        return_value=(True, "DISPATCHED_SMTP_TEST"),
+    ):
         # Step 1: Request OTP challenge
         res_req = await async_client.post("/api/v1/attendance/otp/request", headers=headers)
         assert res_req.status_code == 200
@@ -147,7 +151,11 @@ async def test_already_redeemed_challenge_cannot_be_reused(
     w_token = create_access_token(subject=worker.id)
     headers = {"Authorization": f"Bearer {w_token}"}
 
-    with patch("app.services.email_service.send_attendance_otp_email", new_callable=AsyncMock):
+    with patch(
+        "app.services.email_service.send_attendance_otp_email",
+        new_callable=AsyncMock,
+        return_value=(True, "DISPATCHED_SMTP_TEST"),
+    ):
         # Step 1: Request OTP challenge
         res_req = await async_client.post("/api/v1/attendance/otp/request", headers=headers)
         assert res_req.status_code == 200
@@ -209,7 +217,11 @@ async def test_invalid_and_missing_coordinates_rejected(
     w_token = create_access_token(subject=worker.id)
     headers = {"Authorization": f"Bearer {w_token}"}
 
-    with patch("app.services.email_service.send_attendance_otp_email", new_callable=AsyncMock):
+    with patch(
+        "app.services.email_service.send_attendance_otp_email",
+        new_callable=AsyncMock,
+        return_value=(True, "DISPATCHED_SMTP_TEST"),
+    ):
         res_req = await async_client.post("/api/v1/attendance/otp/request", headers=headers)
         challenge_id = res_req.json()["challenge_id"]
         dev_otp = res_req.json()["dev_otp"]
@@ -318,7 +330,11 @@ async def test_valid_otp_outside_geofence_cannot_produce_present_without_review(
     w_headers = {"Authorization": f"Bearer {w_token}"}
     s_headers = {"Authorization": f"Bearer {s_token}"}
 
-    with patch("app.services.email_service.send_attendance_otp_email", new_callable=AsyncMock):
+    with patch(
+        "app.services.email_service.send_attendance_otp_email",
+        new_callable=AsyncMock,
+        return_value=(True, "DISPATCHED_SMTP_TEST"),
+    ):
         res_req = await async_client.post("/api/v1/attendance/otp/request", headers=w_headers)
         assert res_req.status_code == 200
         req_data = res_req.json()
@@ -391,7 +407,11 @@ async def test_supervisor_review_workflow_intact(
     w_headers = {"Authorization": f"Bearer {w_token}"}
     s_headers = {"Authorization": f"Bearer {s_token}"}
 
-    with patch("app.services.email_service.send_attendance_otp_email", new_callable=AsyncMock):
+    with patch(
+        "app.services.email_service.send_attendance_otp_email",
+        new_callable=AsyncMock,
+        return_value=(True, "DISPATCHED_SMTP_TEST"),
+    ):
         res_req = await async_client.post("/api/v1/attendance/otp/request", headers=w_headers)
         req_data = res_req.json()
         challenge_id = req_data["challenge_id"]

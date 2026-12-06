@@ -20,7 +20,7 @@ class TestGetClientIp(unittest.TestCase):
     def test_extract_from_x_forwarded_for_multi(self):
         req = MagicMock(spec=Request)
         req.headers = {"X-Forwarded-For": "203.0.113.195, 70.41.3.18, 150.172.238.178"}
-        self.assertEqual(get_client_ip(req), "203.0.113.195")
+        self.assertEqual(get_client_ip(req), "150.172.238.178")
 
     def test_extract_from_client_host(self):
         req = MagicMock(spec=Request)

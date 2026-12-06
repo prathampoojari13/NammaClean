@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime, timezone
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import UUID
-from sqlalchemy.orm import relationship
+from sqlalchemy.orm import backref, relationship
 
 from app.core.database import Base
 
@@ -37,4 +37,7 @@ class RefreshToken(Base):
         nullable=True,
     )
 
-    user = relationship("User", backref="refresh_tokens")
+    user = relationship(
+        "User",
+        backref=backref("refresh_tokens", cascade="all, delete-orphan", passive_deletes=True),
+    )
