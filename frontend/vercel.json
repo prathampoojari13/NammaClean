@@ -2,6 +2,22 @@
   "rewrites": [
     {
       "source": "/api/:path*",
+      "has": [
+        {
+          "type": "host",
+          "value": "namma-clean.vercel.app"
+        }
+      ],
+      "destination": "https://nammaclean-backend.onrender.com/api/:path*"
+    },
+    {
+      "source": "/api/:path*",
+      "missing": [
+        {
+          "type": "host",
+          "value": "namma-clean.vercel.app"
+        }
+      ],
       "destination": "https://nammaclean-backend-staging.onrender.com/api/:path*"
     },
     {
