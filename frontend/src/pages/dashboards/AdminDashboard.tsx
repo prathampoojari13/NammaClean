@@ -107,8 +107,8 @@ export const AdminDashboard: React.FC = () => {
     loadData();
   };
 
-  const handleSignOut = () => {
-    apiClient.logout();
+  const handleSignOut = async () => {
+    await apiClient.logout();
     window.location.replace('/login');
   };
 

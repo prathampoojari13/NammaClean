@@ -69,7 +69,7 @@ export const CitizenHeader: React.FC<CitizenHeaderProps> = ({
   };
 
   useEffect(() => {
-    const token = localStorage.getItem('nammaclean.access_token');
+    const token = apiClient.getTokenForAllowedRoles(['CITIZEN']) ?? apiClient.getToken();
     if (!token) {
       setCurrentUser(null);
       return;
@@ -102,8 +102,8 @@ export const CitizenHeader: React.FC<CitizenHeaderProps> = ({
     };
   }, []);
 
-  const handleSignOut = () => {
-    apiClient.logout();
+  const handleSignOut = async () => {
+    await apiClient.logout();
     window.location.replace('/login');
   };
 

@@ -16,6 +16,7 @@ from app.models.dumping_report import DumpingReport, ReportEvidence
 from app.models.attendance import MusterPoint, AttendanceRecord, AttendanceQrToken
 from app.models.notification import Notification
 from app.models.schedule import WorkerSchedule, ScheduleOverride
+from app.models.refresh_token import RefreshToken
 
 
 __all__ = [
@@ -43,6 +44,7 @@ __all__ = [
     "Notification",
     "WorkerSchedule",
     "ScheduleOverride",
+    "RefreshToken",
 ]
 
 

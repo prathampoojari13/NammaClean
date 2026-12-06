@@ -155,7 +155,7 @@ test('6. Valid authenticated session is preserved across simulated page refresh'
 });
 
 // Contract 7: Logout clears credentials and dispatches logout event
-test('7. Logout removes access token, role, and dispatches logout event', () => {
+test('7. Logout removes access token, role, and dispatches logout event', async () => {
   mockStorage.clear();
   mockStorage.setItem(TOKEN_STORAGE_KEY, 'active-user-token');
   mockStorage.setItem('nammaclean.user_role', 'CITIZEN');
@@ -171,7 +171,7 @@ test('7. Logout removes access token, role, and dispatches logout event', () => 
   }
 
   const client = new ApiClient('http://localhost:8000/api/v1');
-  client.logout();
+  await client.logout();
 
   assert.equal(mockStorage.getItem(TOKEN_STORAGE_KEY), null);
   assert.equal(mockStorage.getItem('nammaclean.user_role'), null);

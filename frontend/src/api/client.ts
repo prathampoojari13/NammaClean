@@ -10,6 +10,10 @@ const API_BASE_URL =
   (typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_BASE_URL) ||
   'http://localhost:8000/api/v1';
 
+export const DIRECT_API_BASE_URL =
+  (typeof import.meta !== 'undefined' && import.meta.env?.VITE_DIRECT_API_BASE_URL) ||
+  API_BASE_URL;
+
 export const TOKEN_STORAGE_KEY = 'nammaclean.access_token';
 export const OFFICIAL_TOKEN_KEY = 'nammaclean.official_token';
 export const WORKER_TOKEN_KEY = 'nammaclean.worker_token';
@@ -78,13 +82,33 @@ const getStorage = (): Storage | null => {
   return null;
 };
 
+const isNonRefreshableAuthEndpoint = (endpoint: string): boolean => {
+  const pathOnly = endpoint.split('?')[0];
+  return (
+    pathOnly === '/auth/login' ||
+    pathOnly === '/auth/register' ||
+    pathOnly === '/auth/refresh' ||
+    pathOnly === '/auth/logout'
+  );
+};
+
 export class ApiClient {
   private baseUrl: string;
+  private directBaseUrl: string;
   private token: string | null = null;
   private verifiedUserCache: Map<string, User> = new Map();
+  private refreshPromise: Promise<string | null> | null = null;
 
-  constructor(baseUrl: string = API_BASE_URL) {
+  constructor(
+    baseUrl: string = API_BASE_URL,
+    directBaseUrl: string = DIRECT_API_BASE_URL
+  ) {
     this.baseUrl = baseUrl.replace(/\/$/, '');
+    this.directBaseUrl = directBaseUrl.replace(/\/$/, '');
+  }
+
+  getDirectBaseUrl(): string {
+    return this.directBaseUrl;
   }
 
   setCachedUser(token: string, user: User): void {
@@ -147,35 +171,119 @@ export class ApiClient {
     }
   }
 
-  logout(scope?: PortalScope): void {
+  async logout(scope?: PortalScope): Promise<void> {
     const activeScope =
       scope ||
       (typeof window !== 'undefined' && window.location?.pathname
         ? getScopeForPath(window.location.pathname)
         : null);
 
-    this.setToken(null, activeScope || undefined);
-    this.clearCachedUsers();
-    const storage = getStorage();
-    if (storage) {
-      try {
-        storage.removeItem('nammaclean.user_role');
-        storage.removeItem('nammaclean.user_email');
-        if (activeScope) {
-          storage.removeItem(getStorageKeyForScope(activeScope));
-        } else {
-          storage.removeItem(OFFICIAL_TOKEN_KEY);
-          storage.removeItem(WORKER_TOKEN_KEY);
-          storage.removeItem(DRIVER_TOKEN_KEY);
-          storage.removeItem(CITIZEN_TOKEN_KEY);
+    try {
+      await fetch(`${this.baseUrl}/auth/logout`, {
+        method: 'POST',
+        credentials: 'include',
+        keepalive: true,
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+      });
+    } catch {
+      // Clear local session state even if backend revocation request fails
+    } finally {
+      this.setToken(null, activeScope || undefined);
+      this.clearCachedUsers();
+      const storage = getStorage();
+      if (storage) {
+        try {
+          storage.removeItem('nammaclean.user_role');
+          storage.removeItem('nammaclean.user_email');
+          if (activeScope) {
+            storage.removeItem(getStorageKeyForScope(activeScope));
+          } else {
+            storage.removeItem(OFFICIAL_TOKEN_KEY);
+            storage.removeItem(WORKER_TOKEN_KEY);
+            storage.removeItem(DRIVER_TOKEN_KEY);
+            storage.removeItem(CITIZEN_TOKEN_KEY);
+          }
+        } catch {
+          // Ignore storage errors in restricted contexts
         }
-      } catch {
-        // Ignore storage errors in restricted contexts
+      }
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('nammaclean:logout', { detail: { scope: activeScope } }));
       }
     }
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('nammaclean:logout', { detail: { scope: activeScope } }));
+  }
+
+  async refreshAccessToken(): Promise<string | null> {
+    if (this.refreshPromise) {
+      return this.refreshPromise;
     }
+
+    this.refreshPromise = (async () => {
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timeoutId = controller
+        ? setTimeout(() => controller.abort(), DEFAULT_REQUEST_TIMEOUT_MS)
+        : undefined;
+
+      try {
+        const response = await fetch(`${this.baseUrl}/auth/refresh`, {
+          method: 'POST',
+          credentials: 'include',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest',
+          },
+          signal: controller ? controller.signal : undefined,
+        });
+
+        if (!response.ok) {
+          if (response.status === 401 || response.status === 403) {
+            this.setToken(null);
+            const storage = getStorage();
+            if (storage) {
+              try {
+                storage.removeItem('nammaclean.user_role');
+                storage.removeItem('nammaclean.user_email');
+              } catch {
+                // Ignore storage errors
+              }
+            }
+          }
+          return null;
+        }
+
+        const data = (await response.json()) as Partial<{
+          access_token: unknown;
+          user: User;
+        }>;
+        if (
+          !data ||
+          typeof data.access_token !== 'string' ||
+          !data.access_token.trim() ||
+          !data.user ||
+          typeof data.user.role !== 'string'
+        ) {
+          this.setToken(null);
+          return null;
+        }
+
+        this.setToken(data.access_token, data.user.role);
+        this.setCachedUser(data.access_token, data.user);
+        return data.access_token;
+      } catch {
+        return null;
+      } finally {
+        if (timeoutId !== undefined) {
+          clearTimeout(timeoutId);
+        }
+      }
+    })().finally(() => {
+      this.refreshPromise = null;
+    });
+
+    return this.refreshPromise;
   }
 
   getToken(): string | null {
@@ -244,11 +352,18 @@ export class ApiClient {
 
   async request<T>(
     endpoint: string,
-    options: RequestInit & { timeoutMs?: number } = {},
+    options: RequestInit & { timeoutMs?: number; _retried?: boolean; _useDirectBase?: boolean } = {},
   ): Promise<T> {
     const cleanEndpoint = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
-    const url = `${this.baseUrl}${cleanEndpoint}`;
-    const { timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS, signal: externalSignal, ...fetchOptions } = options;
+    const targetBase = options._useDirectBase ? this.directBaseUrl : this.baseUrl;
+    const url = `${targetBase}${cleanEndpoint}`;
+    const {
+      timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
+      signal: externalSignal,
+      _retried = false,
+      _useDirectBase = false,
+      ...fetchOptions
+    } = options;
 
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
     let timedOut = false;
@@ -272,10 +387,17 @@ export class ApiClient {
       }
     }
 
+    const headers = this.getHeaders(fetchOptions.headers || {}, fetchOptions.body);
+    const hadBearerToken = headers.has('Authorization');
+    const isAuthEndpoint = isNonRefreshableAuthEndpoint(cleanEndpoint);
+
     const config: RequestInit = {
       ...fetchOptions,
-      headers: this.getHeaders(fetchOptions.headers || {}, fetchOptions.body),
+      headers,
       signal: controller ? controller.signal : externalSignal,
+      credentials:
+        fetchOptions.credentials ??
+        (!_useDirectBase && isAuthEndpoint ? 'include' : undefined),
     };
 
     try {
@@ -283,6 +405,16 @@ export class ApiClient {
 
       if (!response.ok) {
         if (response.status === 401) {
+          if (!_retried && !isAuthEndpoint && hadBearerToken) {
+            const refreshedToken = await this.refreshAccessToken();
+            if (refreshedToken) {
+              return this.request<T>(endpoint, {
+                ...options,
+                _retried: true,
+              });
+            }
+          }
+
           // Automatic 401 interception: clear invalid / expired tokens
           this.setToken(null);
           const storage = getStorage();
@@ -294,7 +426,7 @@ export class ApiClient {
               // Ignore storage errors in restricted contexts
             }
           }
-          if (typeof window !== 'undefined') {
+          if (typeof window !== 'undefined' && !isAuthEndpoint) {
             window.dispatchEvent(new CustomEvent('nammaclean:unauthorized'));
           }
         }
@@ -374,6 +506,15 @@ export class ApiClient {
       method: 'POST',
       body: formData,
       headers,
+    });
+  }
+
+  postFormDirect<T>(endpoint: string, formData: FormData, headers?: HeadersInit): Promise<T> {
+    return this.request<T>(endpoint, {
+      method: 'POST',
+      body: formData,
+      headers,
+      _useDirectBase: true,
     });
   }
 

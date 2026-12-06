@@ -54,6 +54,11 @@ class Settings(BaseSettings):
     JWT_SECRET_KEY: str = ""
     JWT_ALGORITHM: Literal["HS256"] = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(default=30, gt=0, le=10080)
+    REFRESH_TOKEN_EXPIRE_DAYS: int = Field(default=30, gt=0, le=90)
+    REFRESH_COOKIE_NAME: str = "nammaclean_refresh_token"
+    REFRESH_COOKIE_PATH: str = "/api/v1/auth"
+    REFRESH_COOKIE_SAMESITE: Literal["lax", "strict", "none"] = "lax"
+    TRUSTED_PROXY_COUNT: int = Field(default=1, ge=0, le=10)
 
     # Controlled GPS Simulation Engine & Map Data Controls
     SIMULATION_ENABLED: bool = False

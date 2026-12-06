@@ -3,24 +3,39 @@ In-memory sliding-window rate limiting dependency for FastAPI.
 Provides DoS and brute-force protection without external dependencies (no Redis required).
 """
 
+import ipaddress
 import time
 import asyncio
 from collections import defaultdict, deque
 from typing import Dict, Deque, Optional
 from fastapi import Request, HTTPException, status
 
+from app.core.config import settings
+
 
 def get_client_ip(request: Request) -> str:
     """
-    Extracts the client IP address from the request.
-    Inspects standard X-Forwarded-For header before falling back to request.client.host.
+    Extracts the client IP address using a trusted-proxy hop model.
+
+    Security:
+    - Never blindly trusts the leftmost X-Forwarded-For entry (which any client can spoof).
+    - When TRUSTED_PROXY_COUNT > 0 (e.g., Render's reverse proxy), takes the IP at
+      index -TRUSTED_PROXY_COUNT from the right of X-Forwarded-For and validates it
+      as an IPv4/IPv6 address.
+    - When TRUSTED_PROXY_COUNT == 0 or X-Forwarded-For is absent/malformed, falls back
+      to request.client.host.
     """
-    forwarded_for = request.headers.get("X-Forwarded-For")
-    if forwarded_for:
-        # Take the first IP address in the chain (the original client)
-        client_ip = forwarded_for.split(",")[0].strip()
-        if client_ip:
-            return client_ip
+    proxy_count = settings.TRUSTED_PROXY_COUNT
+    if proxy_count > 0:
+        forwarded_for = request.headers.get("X-Forwarded-For")
+        if forwarded_for:
+            hops = [hop.strip() for hop in forwarded_for.split(",") if hop.strip()]
+            if len(hops) >= proxy_count:
+                candidate = hops[-proxy_count]
+                try:
+                    return str(ipaddress.ip_address(candidate))
+                except ValueError:
+                    pass
 
     if request.client and request.client.host:
         return request.client.host

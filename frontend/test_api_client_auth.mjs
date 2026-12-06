@@ -124,7 +124,7 @@ test('7. Logging into Worker does not overwrite Official portal token (Session I
   assert.equal(workerToken, 'worker-jwt-token-pratik');
 });
 
-test('8. Portal-scoped logout clears only target portal token', () => {
+test('8. Portal-scoped logout clears only target portal token', async () => {
   mockStorage.clear();
   const client = new ApiClient('http://localhost:8000/api/v1');
 
@@ -132,7 +132,7 @@ test('8. Portal-scoped logout clears only target portal token', () => {
   client.setToken('worker-jwt-token-pratik', 'worker');
 
   // Worker logs out
-  client.logout('worker');
+  await client.logout('worker');
   assert.equal(mockStorage.getItem('nammaclean.worker_token'), null);
   // Official session is preserved
   assert.equal(mockStorage.getItem('nammaclean.official_token'), 'official-jwt-token-bbmp');
@@ -181,7 +181,7 @@ test('10. Request timeout aborts stalled fetch and throws 408 ApiError instead o
   }
 });
 
-test('11. In-memory verified user cache is scoped by token and cleared on logout/token clear', () => {
+test('11. In-memory verified user cache is scoped by token and cleared on logout/token clear', async () => {
   mockStorage.clear();
   const client = new ApiClient('http://localhost:8000/api/v1');
   const sampleUser = {
@@ -198,7 +198,7 @@ test('11. In-memory verified user cache is scoped by token and cleared on logout
   assert.deepEqual(client.getCachedUser('token-1'), sampleUser);
   assert.equal(client.getCachedUser('token-2'), null);
 
-  client.logout('citizen');
+  await client.logout('citizen');
   assert.equal(client.getCachedUser('token-1'), null);
 });
 
@@ -262,5 +262,178 @@ test('13. Network/CORS fetch failure produces distinguishable message without ma
   } finally {
     globalThis.fetch = originalFetch;
     globalThis.window = originalWindow;
+  }
+});
+
+test('14. Expired access token triggers single-flight refresh and retries concurrent requests once', async () => {
+  mockStorage.clear();
+  mockStorage.setItem(TOKEN_STORAGE_KEY, 'expired-jwt');
+  const client = new ApiClient('/api/v1');
+  const originalFetch = globalThis.fetch;
+
+  let refreshCalls = 0;
+  let reportsCalls = 0;
+  let usersMeCalls = 0;
+
+  globalThis.fetch = async (url, options = {}) => {
+    const authHeader = options.headers instanceof Headers ? options.headers.get('Authorization') : null;
+    if (url === '/api/v1/auth/refresh') {
+      refreshCalls += 1;
+      assert.equal(options.credentials, 'include');
+      assert.equal(options.headers['X-Requested-With'], 'XMLHttpRequest');
+      await new Promise((r) => setTimeout(r, 15));
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          access_token: 'fresh-jwt',
+          token_type: 'bearer',
+          user: { id: 'u1', email: 'c@example.com', role: 'CITIZEN' },
+        }),
+      };
+    }
+    if (url === '/api/v1/reports/me') {
+      reportsCalls += 1;
+      if (authHeader === 'Bearer expired-jwt') {
+        return { ok: false, status: 401, json: async () => ({ detail: 'Expired' }) };
+      }
+      return { ok: true, status: 200, json: async () => [{ id: 'r1' }] };
+    }
+    if (url === '/api/v1/users/me') {
+      usersMeCalls += 1;
+      if (authHeader === 'Bearer expired-jwt') {
+        return { ok: false, status: 401, json: async () => ({ detail: 'Expired' }) };
+      }
+      return { ok: true, status: 200, json: async () => ({ id: 'u1', role: 'CITIZEN' }) };
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  };
+
+  try {
+    const [reports, me] = await Promise.all([
+      client.get('/reports/me'),
+      client.get('/users/me'),
+    ]);
+    assert.deepEqual(reports, [{ id: 'r1' }]);
+    assert.equal(me.role, 'CITIZEN');
+    assert.equal(refreshCalls, 1, 'Concurrent 401s must share one refresh request');
+    assert.equal(reportsCalls, 2);
+    assert.equal(usersMeCalls, 2);
+    assert.equal(client.getToken(), 'fresh-jwt');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('15. Failed refresh aborts without infinite retry loop and rejects request', async () => {
+  mockStorage.clear();
+  mockStorage.setItem(TOKEN_STORAGE_KEY, 'expired-jwt');
+  const client = new ApiClient('/api/v1');
+  const originalFetch = globalThis.fetch;
+
+  let refreshCalls = 0;
+  let dataCalls = 0;
+
+  globalThis.fetch = async (url) => {
+    if (url === '/api/v1/auth/refresh') {
+      refreshCalls += 1;
+      return { ok: false, status: 401, json: async () => ({ detail: 'Invalid session' }) };
+    }
+    dataCalls += 1;
+    return { ok: false, status: 401, json: async () => ({ detail: 'Unauthorized' }) };
+  };
+
+  try {
+    await assert.rejects(() => client.get('/reports/me'), (err) => err.status === 401);
+    assert.equal(refreshCalls, 1);
+    assert.equal(dataCalls, 1, 'Must not retry when refresh fails');
+    assert.equal(client.getToken(), null);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('16. Auth endpoints never trigger recursive refresh on 401 and malformed refresh responses are rejected', async () => {
+  mockStorage.clear();
+  mockStorage.setItem(TOKEN_STORAGE_KEY, 'some-jwt');
+  const client = new ApiClient('/api/v1');
+  const originalFetch = globalThis.fetch;
+
+  let refreshCalls = 0;
+  globalThis.fetch = async (url) => {
+    if (url === '/api/v1/auth/refresh') {
+      refreshCalls += 1;
+      return { ok: true, status: 200, json: async () => ({ access_token: '', user: null }) };
+    }
+    return { ok: false, status: 401, json: async () => ({ detail: 'Unauthorized' }) };
+  };
+
+  try {
+    await assert.rejects(() => client.post('/auth/login', { email: 'a@b.com', password: 'pw' }), (err) => err.status === 401);
+    assert.equal(refreshCalls, 0);
+
+    const malformed = await client.refreshAccessToken();
+    assert.equal(malformed, null);
+    assert.equal(client.getToken(), null);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('17. Logout sends POST /auth/logout with credentials and CSRF header, and clears local state even on network failure', async () => {
+  mockStorage.clear();
+  const client = new ApiClient('/api/v1');
+  client.setToken('citizen-jwt', 'CITIZEN');
+  client.setToken('official-jwt', 'MUNICIPAL_ADMIN');
+  const originalFetch = globalThis.fetch;
+
+  let logoutCalled = false;
+  globalThis.fetch = async (url, options = {}) => {
+    if (url === '/api/v1/auth/logout') {
+      logoutCalled = true;
+      assert.equal(options.credentials, 'include');
+      assert.equal(options.headers['X-Requested-With'], 'XMLHttpRequest');
+      throw new TypeError('Network unavailable');
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  };
+
+  try {
+    await client.logout('citizen');
+    assert.equal(logoutCalled, true);
+    assert.equal(mockStorage.getItem('nammaclean.citizen_token'), null);
+    assert.equal(mockStorage.getItem('nammaclean.official_token'), 'official-jwt');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('18. postFormDirect uses direct Render base URL without credentials include and keeps Bearer token', async () => {
+  mockStorage.clear();
+  const client = new ApiClient('/api/v1', 'https://nammaclean-backend.onrender.com/api/v1');
+  client.setToken('citizen-jwt', 'CITIZEN');
+  const originalFetch = globalThis.fetch;
+
+  let requestedUrl = '';
+  let requestedCredentials = undefined;
+  let requestedAuth = null;
+
+  globalThis.fetch = async (url, options = {}) => {
+    requestedUrl = url;
+    requestedCredentials = options.credentials;
+    requestedAuth = options.headers instanceof Headers ? options.headers.get('Authorization') : null;
+    return { ok: true, status: 201, json: async () => ({ id: 'ev-1' }) };
+  };
+
+  try {
+    const fd = new FormData();
+    fd.append('file', 'bytes');
+    const res = await client.postFormDirect('/reports/r1/evidence', fd);
+    assert.equal(res.id, 'ev-1');
+    assert.equal(requestedUrl, 'https://nammaclean-backend.onrender.com/api/v1/reports/r1/evidence');
+    assert.equal(requestedCredentials, undefined);
+    assert.equal(requestedAuth, 'Bearer citizen-jwt');
+  } finally {
+    globalThis.fetch = originalFetch;
   }
 });
