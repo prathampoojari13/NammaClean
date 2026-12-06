@@ -6,6 +6,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.core.config import Settings
+from app.core.database import get_async_connect_args
 
 
 def test_neon_url_maps_sslmode_and_strips_channel_binding_for_asyncpg():
@@ -69,3 +70,21 @@ def test_fallback_postgres_fields_used_when_database_url_unset():
 
     assert s.async_database_url == "postgresql+asyncpg://nammaclean_admin:pw@localhost:5433/nammaclean_test_db"
     assert s.sync_database_url == "postgresql+psycopg2://nammaclean_admin:pw@localhost:5433/nammaclean_test_db"
+
+
+def test_get_async_connect_args_disables_statement_cache_only_for_pooler():
+    assert get_async_connect_args(
+        "postgresql+asyncpg://u:p@ep-shy-sky-bddf022d-pooler.c-8.us-east-2.aws.neon.tech/neondb?ssl=require"
+    ) == {"statement_cache_size": 0}
+    assert get_async_connect_args(
+        "postgresql+asyncpg://user%40org:p%23ss%3A123@ep-test-pooler.aws.neon.tech/neondb?application_name=nammaclean&ssl=require"
+    ) == {"statement_cache_size": 0}
+    assert get_async_connect_args(
+        "postgresql+asyncpg://u:p@ep-shy-sky-bddf022d.c-8.us-east-2.aws.neon.tech/neondb?ssl=require"
+    ) == {}
+    assert get_async_connect_args(
+        "postgresql+asyncpg://admin:secret@dpg-xyz.singapore-postgres.render.com/nammaclean_db"
+    ) == {}
+    assert get_async_connect_args(
+        "postgresql+asyncpg://nammaclean_admin:pw@localhost:5433/nammaclean_test_db"
+    ) == {}

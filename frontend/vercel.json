@@ -2,7 +2,7 @@
   "rewrites": [
     {
       "source": "/api/:path*",
-      "destination": "https://nammaclean-backend.onrender.com/api/:path*"
+      "destination": "https://nammaclean-backend-staging.onrender.com/api/:path*"
     },
     {
       "source": "/(.*)",
