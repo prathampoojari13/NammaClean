@@ -282,13 +282,14 @@ test('11. Transient /users/me failure preserves token while 401/403 clears auth 
   assert.equal(mockStorage.getItem('nammaclean.citizen_token'), null);
 });
 
-// Contract 12: LoginPage auto-restoration skips session_expired and registered states to prevent loops
-test('12. LoginPage skips auto-restoration when session_expired=true or registered=true', () => {
-  const shouldAttemptLoginRestore = ({ isSessionExpired, registered, hasNotice }) =>
-    !isSessionExpired && !registered && !hasNotice;
+// Contract 12: LoginPage auto-restoration skips session_expired, registered, and loggedOut states to prevent loops
+test('12. LoginPage skips auto-restoration when session_expired=true, registered=true, or loggedOut=true', () => {
+  const shouldAttemptLoginRestore = ({ isSessionExpired, registered, isLoggedOut, hasNotice }) =>
+    !isSessionExpired && !registered && !isLoggedOut && !hasNotice;
 
-  assert.equal(shouldAttemptLoginRestore({ isSessionExpired: true, registered: false, hasNotice: false }), false);
-  assert.equal(shouldAttemptLoginRestore({ isSessionExpired: false, registered: true, hasNotice: false }), false);
-  assert.equal(shouldAttemptLoginRestore({ isSessionExpired: false, registered: false, hasNotice: true }), false);
-  assert.equal(shouldAttemptLoginRestore({ isSessionExpired: false, registered: false, hasNotice: false }), true);
+  assert.equal(shouldAttemptLoginRestore({ isSessionExpired: true, registered: false, isLoggedOut: false, hasNotice: false }), false);
+  assert.equal(shouldAttemptLoginRestore({ isSessionExpired: false, registered: true, isLoggedOut: false, hasNotice: false }), false);
+  assert.equal(shouldAttemptLoginRestore({ isSessionExpired: false, registered: false, isLoggedOut: true, hasNotice: false }), false);
+  assert.equal(shouldAttemptLoginRestore({ isSessionExpired: false, registered: false, isLoggedOut: false, hasNotice: true }), false);
+  assert.equal(shouldAttemptLoginRestore({ isSessionExpired: false, registered: false, isLoggedOut: false, hasNotice: false }), true);
 });

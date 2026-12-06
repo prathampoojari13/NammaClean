@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { ArrowDown, ChevronDown, Crosshair, LogIn, LogOut, MapPin, User as UserIcon } from 'lucide-react';
 import { apiClient } from '../../api/client';
 import type { User } from '../../types';
@@ -18,6 +18,7 @@ export const CitizenHeader: React.FC<CitizenHeaderProps> = ({
   selectedWardName = 'Bengaluru (Pilot: Yelahanka)',
   onLocalityChange,
 }) => {
+  const navigate = useNavigate();
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
@@ -104,7 +105,7 @@ export const CitizenHeader: React.FC<CitizenHeaderProps> = ({
 
   const handleSignOut = async () => {
     await apiClient.logout();
-    window.location.replace('/login');
+    navigate('/login', { replace: true, state: { loggedOut: true } });
   };
 
   const getInitials = (user?: User | null) => {

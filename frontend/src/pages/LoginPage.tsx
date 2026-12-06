@@ -61,8 +61,9 @@ export const LoginPage: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const navigate = useNavigate();
   const location = useLocation();
-  const locationState = location.state as { registered?: boolean; loginNotice?: string } | null;
+  const locationState = location.state as { registered?: boolean; loginNotice?: string; loggedOut?: boolean } | null;
   const registered = locationState?.registered === true;
+  const isLoggedOut = locationState?.loggedOut === true;
   const audience: LoginAudience = location.pathname === '/login/staff'
     ? 'staff'
     : location.pathname === '/login/official'
@@ -76,7 +77,7 @@ export const LoginPage: React.FC = () => {
       : null;
 
   useEffect(() => {
-    if (isSessionExpired || registered || typeof locationState?.loginNotice === 'string') {
+    if (isSessionExpired || registered || isLoggedOut || typeof locationState?.loginNotice === 'string') {
       return;
     }
 
@@ -123,7 +124,7 @@ export const LoginPage: React.FC = () => {
     return () => {
       active = false;
     };
-  }, [audience, isSessionExpired, locationState?.loginNotice, navigate, registered]);
+  }, [audience, isLoggedOut, isSessionExpired, locationState?.loginNotice, navigate, registered]);
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();

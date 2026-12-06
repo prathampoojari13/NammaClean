@@ -109,7 +109,7 @@ export const AdminDashboard: React.FC = () => {
 
   const handleSignOut = async () => {
     await apiClient.logout();
-    window.location.replace('/login');
+    navigate('/login', { replace: true, state: { loggedOut: true } });
   };
 
   const openRegisterModal = (role: 'SANITATION_WORKER' | 'DRIVER') => {

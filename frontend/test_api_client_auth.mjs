@@ -437,3 +437,47 @@ test('18. postFormDirect uses direct Render base URL without credentials include
     globalThis.fetch = originalFetch;
   }
 });
+
+test('19. Successful logout clears local state and subsequent refresh does not restore session', async () => {
+  mockStorage.clear();
+  const client = new ApiClient('/api/v1');
+  client.setToken('citizen-jwt', 'CITIZEN');
+  const originalFetch = globalThis.fetch;
+
+  let cookieCleared = false;
+  let logoutCalls = 0;
+
+  globalThis.fetch = async (url, options = {}) => {
+    if (url === '/api/v1/auth/logout') {
+      logoutCalls += 1;
+      assert.equal(options.method, 'POST');
+      assert.equal(options.credentials, 'include');
+      assert.equal(options.headers['X-Requested-With'], 'XMLHttpRequest');
+      cookieCleared = true;
+      return { ok: true, status: 200, json: async () => ({ message: 'Logged out successfully.' }) };
+    }
+    if (url === '/api/v1/auth/refresh') {
+      return {
+        ok: false,
+        status: cookieCleared ? 401 : 200,
+        json: async () => ({ detail: 'Invalid or expired session.' }),
+      };
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  };
+
+  try {
+    await client.logout('citizen');
+    assert.equal(logoutCalls, 1);
+    assert.equal(client.getToken(), null);
+    assert.equal(mockStorage.getItem(TOKEN_STORAGE_KEY), null);
+    assert.equal(mockStorage.getItem('nammaclean.citizen_token'), null);
+
+    // Simulated reload after logout: refresh returns 401 and does not restore
+    const restored = await client.refreshAccessToken();
+    assert.equal(restored, null);
+    assert.equal(client.getToken(), null);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
