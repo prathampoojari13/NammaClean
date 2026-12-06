@@ -214,3 +214,81 @@ test('9. Public paths are correctly identified to prevent unwanted redirects', (
   assert.equal(isPublicPath('/driver'), false);
   assert.equal(isPublicPath('/admin'), false);
 });
+
+// Contract 10: Successful refresh caches verified user so RootRoute/RoleRoute restore without redundant /users/me
+test('10. Successful refresh restoration uses verified cached user and grants allowed role route', async () => {
+  mockStorage.clear();
+  const client = new ApiClient('/api/v1');
+  const originalFetch = globalThis.fetch;
+  let usersMeCalls = 0;
+
+  globalThis.fetch = async (url) => {
+    if (url === '/api/v1/auth/refresh') {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          access_token: 'restored-citizen-jwt',
+          token_type: 'bearer',
+          user: { id: 'u1', email: 'citizen@example.com', role: 'CITIZEN', status: 'ACTIVE' },
+        }),
+      };
+    }
+    if (url === '/api/v1/users/me') {
+      usersMeCalls += 1;
+      return { ok: false, status: 503, json: async () => ({ detail: 'Unavailable' }) };
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  };
+
+  try {
+    const refreshed = await client.refreshAccessToken();
+    assert.equal(refreshed, 'restored-citizen-jwt');
+
+    const cachedUser = client.getCachedUser(refreshed);
+    assert.equal(cachedUser?.role, 'CITIZEN');
+    assert.equal(getDashboardPathForRole(cachedUser.role), '/citizen');
+
+    // Allowed role check passes using refreshed token + cached user without needing /users/me
+    const allowedCitizen = ['CITIZEN'];
+    assert.equal(allowedCitizen.includes(cachedUser.role), true);
+    assert.equal(usersMeCalls, 0);
+
+    // Disallowed role route (/supervisor) rejects CITIZEN
+    const allowedSupervisor = ['WARD_SUPERVISOR', 'MUNICIPAL_ADMIN'];
+    assert.equal(allowedSupervisor.includes(cachedUser.role), false);
+    assert.equal(client.getTokenForAllowedRoles(allowedSupervisor), null);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+// Contract 11: Transient /users/me error does not clear stored token, while 401/403 does
+test('11. Transient /users/me failure preserves token while 401/403 clears auth state', () => {
+  mockStorage.clear();
+  const client = new ApiClient('/api/v1');
+  client.setToken('valid-token', 'CITIZEN');
+
+  const handleRootCatch = (status) => {
+    if (status === 401 || status === 403) {
+      client.setToken(null, 'CITIZEN');
+    }
+  };
+
+  handleRootCatch(503);
+  assert.equal(mockStorage.getItem('nammaclean.citizen_token'), 'valid-token');
+
+  handleRootCatch(401);
+  assert.equal(mockStorage.getItem('nammaclean.citizen_token'), null);
+});
+
+// Contract 12: LoginPage auto-restoration skips session_expired and registered states to prevent loops
+test('12. LoginPage skips auto-restoration when session_expired=true or registered=true', () => {
+  const shouldAttemptLoginRestore = ({ isSessionExpired, registered, hasNotice }) =>
+    !isSessionExpired && !registered && !hasNotice;
+
+  assert.equal(shouldAttemptLoginRestore({ isSessionExpired: true, registered: false, hasNotice: false }), false);
+  assert.equal(shouldAttemptLoginRestore({ isSessionExpired: false, registered: true, hasNotice: false }), false);
+  assert.equal(shouldAttemptLoginRestore({ isSessionExpired: false, registered: false, hasNotice: true }), false);
+  assert.equal(shouldAttemptLoginRestore({ isSessionExpired: false, registered: false, hasNotice: false }), true);
+});

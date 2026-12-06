@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { ArrowLeft, ArrowRight, Eye, EyeOff, LockKeyhole, Mail, UserRoundPlus, UsersRound } from 'lucide-react';
 import { Button } from '../components/ui/Button';
@@ -74,6 +74,56 @@ export const LoginPage: React.FC = () => {
     : isSessionExpired
       ? 'Your session has expired. Please sign in again.'
       : null;
+
+  useEffect(() => {
+    if (isSessionExpired || registered || typeof locationState?.loginNotice === 'string') {
+      return;
+    }
+
+    let active = true;
+    const allowedForAudience: User['role'][] =
+      audience === 'staff'
+        ? ['SANITATION_WORKER', 'DRIVER']
+        : audience === 'official'
+          ? ['WARD_SUPERVISOR', 'MUNICIPAL_ADMIN']
+          : ['CITIZEN', 'SANITATION_WORKER', 'DRIVER', 'WARD_SUPERVISOR', 'MUNICIPAL_ADMIN'];
+
+    const restoreOnLogin = async () => {
+      let token = apiClient.getTokenForAllowedRoles(allowedForAudience);
+      if (!token) {
+        const refreshed = await apiClient.refreshAccessToken();
+        if (refreshed) {
+          const refreshedUser = apiClient.getCachedUser(refreshed);
+          if (refreshedUser && allowedForAudience.includes(refreshedUser.role)) {
+            token = refreshed;
+          }
+        }
+      }
+      if (!token || !active) return;
+
+      apiClient.setToken(token);
+      let user = apiClient.getCachedUser(token);
+      if (!user) {
+        try {
+          user = await apiClient.get<User>('/users/me');
+          apiClient.setCachedUser(token, user);
+        } catch {
+          return;
+        }
+      }
+      if (!active || !user) return;
+
+      const destination = roleDestinations[user.role];
+      if (destination && (audience === 'citizen' || destination.audience === audience)) {
+        navigate(destination.path, { replace: true });
+      }
+    };
+
+    restoreOnLogin();
+    return () => {
+      active = false;
+    };
+  }, [audience, isSessionExpired, locationState?.loginNotice, navigate, registered]);
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
