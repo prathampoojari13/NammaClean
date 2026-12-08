@@ -22,56 +22,72 @@ const ALLOWED_DRIVER: UserRole[] = ['DRIVER'];
 const ALLOWED_ADMIN: UserRole[] = ['MUNICIPAL_ADMIN'];
 
 export const RootRoute: React.FC = () => {
-  const [state, setState] = useState<'checking' | 'unauthenticated' | { role: UserRole }>(() => {
-    try {
-      const token = typeof window !== 'undefined' ? localStorage.getItem('nammaclean.access_token') : null;
-      if (!token) {
-        return 'unauthenticated';
-      }
-    } catch {
-      return 'unauthenticated';
-    }
-    return 'checking';
-  });
+  const [state, setState] = useState<'checking' | 'unauthenticated' | { role: UserRole }>('checking');
 
   useEffect(() => {
-    if (state === 'unauthenticated') {
-      return;
-    }
-
-    const token = localStorage.getItem('nammaclean.access_token');
-    if (!token) {
-      setState('unauthenticated');
-      return;
-    }
-
-    apiClient.setToken(token);
     let active = true;
 
-    apiClient
-      .get<User>('/users/me')
-      .then((user) => {
+    const restoreSession = async () => {
+      let token =
+        apiClient.getToken() ||
+        apiClient.getTokenForAllowedRoles([
+          'CITIZEN',
+          'SANITATION_WORKER',
+          'DRIVER',
+          'WARD_SUPERVISOR',
+          'MUNICIPAL_ADMIN',
+        ]);
+
+      if (!token) {
+        token = await apiClient.refreshAccessToken();
+      }
+
+      if (!token) {
+        if (active) setState('unauthenticated');
+        return;
+      }
+
+      apiClient.setToken(token);
+      const cachedUser = apiClient.getCachedUser(token);
+      if (cachedUser && cachedUser.role) {
         if (active) {
+          setState({ role: cachedUser.role });
+        }
+        return;
+      }
+
+      try {
+        const user = await apiClient.get<User>('/users/me');
+        if (active) {
+          apiClient.setCachedUser(token, user);
           setState({ role: user.role });
         }
-      })
-      .catch(() => {
+      } catch (err: unknown) {
         if (active) {
-          apiClient.setToken(null);
-          try {
-            localStorage.removeItem('nammaclean.access_token');
-            localStorage.removeItem('nammaclean.user_role');
-          } catch {
-            // Ignore storage errors in restricted contexts
+          const status =
+            typeof err === 'object' && err !== null && 'status' in err
+              ? Number((err as { status: unknown }).status)
+              : 0;
+          if (status === 401 || status === 403) {
+            apiClient.setToken(null);
+            try {
+              localStorage.removeItem('nammaclean.access_token');
+              localStorage.removeItem('nammaclean.user_role');
+            } catch {
+              // Ignore storage errors in restricted contexts
+            }
           }
           setState('unauthenticated');
         }
-      });
+      }
+    };
+
+    restoreSession();
 
     return () => {
       active = false;
     };
-  }, [state]);
+  }, []);
 
   if (state === 'checking') {
     return (
@@ -108,42 +124,60 @@ const RoleRoute: React.FC<{ allowed: UserRole[]; children: React.ReactElement }>
   const [state, setState] = useState<'loading' | 'allowed' | 'denied'>(() => {
     try {
       const token = apiClient.getTokenForAllowedRoles(allowed);
-      if (!token) return 'denied';
+      if (!token) return 'loading';
       const cachedUser = apiClient.getCachedUser(token);
       if (cachedUser) {
         return allowed.includes(cachedUser.role) ? 'allowed' : 'denied';
       }
     } catch {
-      return 'denied';
+      return 'loading';
     }
     return 'loading';
   });
 
   useEffect(() => {
-    const token = apiClient.getTokenForAllowedRoles(allowed);
-    if (!token) {
-      setState('denied');
-      return;
-    }
-    apiClient.setToken(token);
-    const cachedUser = apiClient.getCachedUser(token);
-    if (cachedUser) {
-      setState(allowed.includes(cachedUser.role) ? 'allowed' : 'denied');
-      return;
-    }
     let active = true;
 
-    apiClient
-      .get<User>('/users/me')
-      .then((user) => {
+    const verifyAccess = async () => {
+      let token = apiClient.getTokenForAllowedRoles(allowed);
+      if (!token) {
+        const refreshed = await apiClient.refreshAccessToken();
+        if (refreshed) {
+          const refreshedUser = apiClient.getCachedUser(refreshed);
+          if (refreshedUser && allowed.includes(refreshedUser.role)) {
+            token = refreshed;
+          } else {
+            token = apiClient.getTokenForAllowedRoles(allowed);
+          }
+        }
+      }
+
+      if (!token) {
+        if (active) setState('denied');
+        return;
+      }
+
+      apiClient.setToken(token);
+      const cachedUser = apiClient.getCachedUser(token);
+      if (cachedUser) {
+        if (active) {
+          setState(allowed.includes(cachedUser.role) ? 'allowed' : 'denied');
+        }
+        return;
+      }
+
+      try {
+        const user = await apiClient.get<User>('/users/me');
         if (active) {
           apiClient.setCachedUser(token, user);
           setState(allowed.includes(user.role) ? 'allowed' : 'denied');
         }
-      })
-      .catch(() => {
+      } catch {
         if (active) setState('denied');
-      });
+      }
+    };
+
+    verifyAccess();
 
     return () => {
       active = false;

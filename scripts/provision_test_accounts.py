@@ -30,16 +30,18 @@ import string
 import secrets
 import argparse
 import logging
+import subprocess
+import tempfile
 from datetime import datetime, date, timezone
 from pathlib import Path
-from typing import Optional, Dict, Any, List
+from typing import Optional, Dict, Any, List, Tuple
 
 # Ensure project root is in sys.path
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from sqlalchemy import create_engine, select, text
+from sqlalchemy import create_engine, select, text, update
 from sqlalchemy.orm import Session
 from geoalchemy2.elements import WKTElement
 
@@ -47,6 +49,7 @@ from app.core.config import settings
 from app.core.security import hash_password
 from app.models.enums import UserRole, UserStatus, VehicleStatus, VehicleType
 from app.models.user import User, normalize_email, utc_now
+from app.models.refresh_token import RefreshToken
 from app.models.ward import Ward, UserWardAssignment
 from app.models.attendance import MusterPoint
 from app.models.schedule import WorkerSchedule
@@ -75,6 +78,10 @@ ROUTE_PATH_WKT = (
     "LINESTRING(77.5895 13.0985, 77.5830 13.1080, 77.5750 13.1190, "
     "77.5700 13.1270, 77.5685 13.1331)"
 )
+
+STAGING_EXPECTED_HOST = "ep-shy-sky-bddf022d-pooler.c-8.us-east-2.aws.neon.tech"
+STAGING_EXPECTED_DB = "neondb"
+STAGING_EXPECTED_REVISION = "c3d4e5f6a7b8"
 
 # Test Accounts Configuration
 ACCOUNT_SPECS = [
@@ -177,6 +184,146 @@ def is_production_database_url(db_url: str) -> bool:
     if hostname in local_identifiers and "render" not in url_lower and "onrender" not in url_lower:
         return False
     return True
+
+
+def normalize_sync_db_url(raw_url: str) -> str:
+    """Validates scheme and normalizes a PostgreSQL URL for sync psycopg2 SQLAlchemy."""
+    cleaned = (raw_url or "").strip().strip("'\"")
+    if not (
+        cleaned.startswith("postgres://")
+        or cleaned.startswith("postgresql://")
+        or cleaned.startswith("postgresql+psycopg2://")
+    ):
+        raise ProvisioningError(
+            "Target database URL is invalid or malformed (expected postgres:// or postgresql://)."
+        )
+    if cleaned.startswith("postgres://"):
+        return cleaned.replace("postgres://", "postgresql+psycopg2://", 1)
+    if cleaned.startswith("postgresql://") and not cleaned.startswith("postgresql+psycopg2://"):
+        return cleaned.replace("postgresql://", "postgresql+psycopg2://", 1)
+    return cleaned
+
+
+def resolve_target_db_url(db_url_arg: Optional[str], target_staging: bool = False) -> str:
+    """
+    Resolves the target database URL.
+    When target_staging=True, requires an explicit in-process staging URL
+    (db_url_arg, STAGING_DATABASE_URL, or RENDER_EXTERNAL_DB_URL) and NEVER
+    falls back to DATABASE_URL or Windows HKCU registry settings.
+    """
+    if not target_staging:
+        resolved = db_url_arg or get_db_url_from_env()
+        if not resolved:
+            raise ProvisioningError(
+                "Target database URL is not configured. Set RENDER_EXTERNAL_DB_URL or pass --db-url."
+            )
+        return normalize_sync_db_url(resolved)
+
+    if db_url_arg and db_url_arg.strip():
+        return normalize_sync_db_url(db_url_arg)
+
+    staging_env = (os.environ.get("STAGING_DATABASE_URL") or "").strip()
+    render_env = (os.environ.get("RENDER_EXTERNAL_DB_URL") or "").strip()
+    if staging_env and render_env and staging_env != render_env:
+        raise ProvisioningError(
+            "Ambiguous staging target: both STAGING_DATABASE_URL and RENDER_EXTERNAL_DB_URL are set to different values."
+        )
+    chosen = staging_env or render_env
+    if not chosen:
+        raise ProvisioningError(
+            "Staging target requires an explicit process-level STAGING_DATABASE_URL, "
+            "RENDER_EXTERNAL_DB_URL, or --db-url; inherited DATABASE_URL and registry fallbacks are disabled."
+        )
+    return normalize_sync_db_url(chosen)
+
+
+def validate_staging_target_url(normalized_url: str) -> Tuple[str, int, str]:
+    """
+    Fail-closed validation of the staging Neon host and database name.
+    Returns sanitized (hostname, port, database_name) without exposing credentials.
+    """
+    from urllib.parse import urlparse
+
+    parsed = urlparse(normalized_url)
+    hostname = (parsed.hostname or "").lower()
+    port = parsed.port or 5432
+    db_name = parsed.path.lstrip("/").split("?")[0]
+
+    if hostname != STAGING_EXPECTED_HOST or db_name != STAGING_EXPECTED_DB:
+        raise ProvisioningError(
+            f"STAGING GUARD ABORT: Target host '{hostname or 'unknown'}' / database '{db_name or 'unknown'}' "
+            f"does not match expected staging '{STAGING_EXPECTED_HOST}' / '{STAGING_EXPECTED_DB}'."
+        )
+    return hostname, port, db_name
+
+
+def default_credentials_output_path() -> Path:
+    """Returns a unique default credentials output path outside the repository."""
+    return Path(tempfile.gettempdir()) / f"nammaclean_credentials_{uuid.uuid4().hex[:8]}.json"
+
+
+def write_secure_credentials_file(output_path: Path, out_data: Dict[str, Any]) -> Path:
+    """
+    Writes provisioned credentials to a new file without overwriting existing files,
+    applying restrictive OS permissions (0600 on POSIX; best-effort icacls on Windows).
+    """
+    import json
+
+    target_path = Path(output_path).expanduser().resolve()
+    if target_path.exists():
+        raise ProvisioningError(
+            f"Refusing to overwrite existing credentials file: {target_path}"
+        )
+
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    try:
+        fd = os.open(str(target_path), flags, 0o600)
+    except FileExistsError as exc:
+        raise ProvisioningError(
+            f"Refusing to overwrite existing credentials file: {target_path}"
+        ) from exc
+
+    with os.fdopen(fd, "w", encoding="utf-8") as out_f:
+        json.dump(out_data, out_f, indent=2)
+
+    if os.name == "nt":
+        username = (os.environ.get("USERNAME") or os.environ.get("USER") or "").strip()
+        if not username:
+            target_path.unlink(missing_ok=True)
+            raise ProvisioningError(
+                "Could not determine Windows username to apply restrictive ACLs on credentials file."
+            )
+        try:
+            subprocess.run(
+                ["icacls", str(target_path), "/inheritance:r", "/grant:r", f"{username}:F"],
+                check=True,
+                capture_output=True,
+            )
+        except (subprocess.CalledProcessError, OSError) as exc:
+            target_path.unlink(missing_ok=True)
+            raise ProvisioningError(
+                f"Failed to apply restrictive Windows ACLs to credentials file ({type(exc).__name__})."
+            ) from exc
+    else:
+        try:
+            os.chmod(target_path, 0o600)
+        except OSError as exc:
+            target_path.unlink(missing_ok=True)
+            raise ProvisioningError(
+                f"Failed to apply restrictive POSIX permissions to credentials file ({type(exc).__name__})."
+            ) from exc
+
+    return target_path
+
+
+def validate_staging_revision(current_rev: Optional[str]) -> None:
+    """Fail-closed validation of the staging Alembic migration revision."""
+    if current_rev != STAGING_EXPECTED_REVISION:
+        raise ProvisioningError(
+            f"STAGING GUARD ABORT: Database Alembic revision '{current_rev}' "
+            f"does not match expected '{STAGING_EXPECTED_REVISION}'."
+        )
 
 
 def provision_all_test_accounts(
@@ -287,10 +434,24 @@ def provision_all_test_accounts(
                 user.ward_id = ward.id
                 updated = True
 
+            sessions_revoked = 0
             if pwd and update_passwords:
                 user.password_hash = hash_password(pwd)
                 updated = True
-                logger.info("Explicitly updated password for %s (--update-passwords).", norm_email)
+                revoked_res = session.execute(
+                    update(RefreshToken)
+                    .where(
+                        RefreshToken.user_id == user.id,
+                        RefreshToken.revoked_at.is_(None),
+                    )
+                    .values(revoked_at=utc_now())
+                )
+                sessions_revoked = int(revoked_res.rowcount or 0)
+                logger.info(
+                    "Explicitly updated password and revoked %d active refresh session(s) for %s (--update-passwords).",
+                    sessions_revoked,
+                    norm_email,
+                )
 
             if updated:
                 user.updated_at = utc_now()
@@ -300,6 +461,7 @@ def provision_all_test_accounts(
                     "email": user.email,
                     "role": user.role,
                     "action": "UPDATED",
+                    "sessions_revoked": sessions_revoked,
                 }
             else:
                 summary["accounts"][key] = {
@@ -307,6 +469,7 @@ def provision_all_test_accounts(
                     "email": user.email,
                     "role": user.role,
                     "action": "REUSED",
+                    "sessions_revoked": 0,
                 }
             logger.info("Found existing user account: %s (%s)", user.email, user.role)
         else:
@@ -515,6 +678,12 @@ def main():
         help="Required explicit confirmation when targeting a production/cloud database.",
     )
     parser.add_argument(
+        "--target-staging",
+        action="store_true",
+        default=False,
+        help="Enforce strict fail-closed staging Neon target (host, db, revision, no registry/DATABASE_URL fallback).",
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         default=False,
@@ -536,35 +705,21 @@ def main():
         "--output-credentials-file",
         dest="output_credentials_file",
         default=None,
-        help="Optional path to write provisioned credentials JSON upon successful execution.",
+        help="Optional path (recommended outside the repo, e.g. in system temp) to write provisioned credentials JSON without printing passwords to stdout.",
     )
 
     args = parser.parse_args()
 
-    # Determine database URL: explicitly require --db-url or RENDER_EXTERNAL_DB_URL; do not silently fall back to localhost
-    target_db_url = args.db_url or get_db_url_from_env()
-    if not target_db_url:
-        print("Error: Target database URL is not configured.")
-        print("Please set the RENDER_EXTERNAL_DB_URL environment variable or provide --db-url.")
-        print("Silent fallback to local databases is disabled to prevent accidental misdirection.")
-        sys.exit(1)
+    # Determine and normalize target database URL (never silently fall back to localhost or, in staging mode, to inherited production settings)
+    try:
+        target_db_url = resolve_target_db_url(args.db_url, target_staging=args.target_staging)
+        if args.target_staging:
+            validate_staging_target_url(target_db_url)
+    except ProvisioningError as exc:
+        print(f"Error: {exc}")
+        sys.exit(2 if args.target_staging else 1)
 
-    target_db_url = target_db_url.strip().strip("'\"")
-    if not (target_db_url.startswith("postgres://") or target_db_url.startswith("postgresql://") or target_db_url.startswith("postgresql+psycopg2://")):
-        print("Error: The target database URL is invalid or malformed.")
-        print("Expected a valid connection string starting with 'postgresql://' or 'postgres://'.")
-        if target_db_url == "\x16" or len(target_db_url) < 10:
-            print("Notice: The stored value appears to be a raw terminal control character (e.g. Ctrl+V).")
-            print("In Windows PowerShell, use (Get-Clipboard).Trim() or right-click to paste.")
-        sys.exit(1)
-
-    # Normalize driver prefix for sync SQLAlchemy
-    if target_db_url.startswith("postgres://"):
-        target_db_url = target_db_url.replace("postgres://", "postgresql+psycopg2://", 1)
-    elif target_db_url.startswith("postgresql://") and not target_db_url.startswith("postgresql+psycopg2://"):
-        target_db_url = target_db_url.replace("postgresql://", "postgresql+psycopg2://", 1)
-
-    # Guard check for production hosts
+    # Guard check for production/remote hosts
     is_prod = is_production_database_url(target_db_url)
     if is_prod and not args.confirm_production and not args.dry_run:
         print("\n" + "=" * 70)
@@ -592,15 +747,26 @@ def main():
     print("-" * 70 + "\n")
 
     # Verify migration revision on target database
+    current_rev: Optional[str] = None
     try:
         engine_ver = create_engine(target_db_url, pool_pre_ping=True)
         with Session(engine_ver) as ver_sess:
             rev_row = ver_sess.execute(text("SELECT version_num FROM alembic_version;")).first()
-            current_rev = rev_row[0] if rev_row else "None"
+            current_rev = rev_row[0] if rev_row else None
             print(f"[VERIFIED] Target database schema revision: {current_rev}")
         engine_ver.dispose()
     except Exception as exc:
+        if args.target_staging:
+            print(f"STAGING GUARD ABORT: Could not verify alembic_version ({type(exc).__name__}).")
+            sys.exit(2)
         logger.warning("Could not introspect alembic_version: %s", exc)
+
+    if args.target_staging:
+        try:
+            validate_staging_revision(current_rev)
+        except ProvisioningError as exc:
+            print(f"Error: {exc}")
+            sys.exit(2)
 
     # Check which accounts already exist to determine password requirements
     existing_emails = set()
@@ -628,10 +794,18 @@ def main():
             # Generate a cryptographically strong 18-character password
             passwords[key] = generate_secure_password(18)
 
+    # Fail before any DB writes if --output-credentials-file already exists
+    if args.output_credentials_file and not args.dry_run:
+        target_creds_path = Path(args.output_credentials_file).expanduser().resolve()
+        if target_creds_path.exists():
+            print(f"Error: Refusing to overwrite existing credentials file: {target_creds_path}")
+            sys.exit(2)
+
     # Execute inside transaction
     engine = create_engine(target_db_url, pool_pre_ping=True)
     try:
         with Session(engine) as session:
+            saved_path: Optional[Path] = None
             try:
                 summary = provision_all_test_accounts(
                     session,
@@ -640,6 +814,21 @@ def main():
                     dry_run=args.dry_run,
                 )
                 if not args.dry_run:
+                    if args.output_credentials_file:
+                        out_data = {
+                            spec["key"]: {
+                                "role": spec["role"],
+                                "name": spec["full_name"],
+                                "email": spec["email"],
+                                "password": passwords[spec["key"]],
+                                "portal": spec["portal"],
+                                "dashboard": spec["dashboard"],
+                            }
+                            for spec in ACCOUNT_SPECS
+                        }
+                        saved_path = write_secure_credentials_file(
+                            Path(args.output_credentials_file), out_data
+                        )
                     session.commit()
                     print("\n" + "=" * 70)
                     print("[SUCCESS] Production test accounts and dependencies provisioned:")
@@ -663,42 +852,34 @@ def main():
                     print(f"  - [{spec['role']}] {spec['email']}: {action} (ID: {acc_info.get('id')})")
 
                 if not args.dry_run:
-                    print("\n" + "=" * 70)
-                    print("PROVISIONED CREDENTIALS (Secure Delivery for Testing):")
-                    print("=" * 70)
-                    for spec in ACCOUNT_SPECS:
-                        key = spec["key"]
-                        print(f"  Role:      {spec['role']}")
-                        print(f"  Name:      {spec['full_name']}")
-                        print(f"  Email:     {spec['email']}")
-                        print(f"  Portal:    {spec['portal']}")
-                        print(f"  Dashboard: {spec['dashboard']}")
-                        if key in existing_emails and not args.update_passwords:
-                            print(f"  Password:  [PRESERVED EXISTING PASSWORD]")
-                        else:
-                            print(f"  Password:  {passwords[key]}")
-                        print("-" * 50)
-
-                    if args.output_credentials_file:
-                        import json
-                        out_data = {
-                            spec["key"]: {
-                                "role": spec["role"],
-                                "name": spec["full_name"],
-                                "email": spec["email"],
-                                "password": passwords[spec["key"]],
-                                "portal": spec["portal"],
-                                "dashboard": spec["dashboard"],
-                            }
-                            for spec in ACCOUNT_SPECS
-                        }
-                        with open(args.output_credentials_file, "w") as out_f:
-                            json.dump(out_data, out_f, indent=2)
-                        print(f"\n[INFO] Saved credentials record to: {args.output_credentials_file}")
+                    if saved_path is not None:
+                        print("\n" + "=" * 70)
+                        print("[SUCCESS] Credentials updated and written securely (stdout suppressed).")
+                        print(f"[INFO] Credentials file: {saved_path}")
+                        print("=" * 70)
+                    else:
+                        print("\n" + "=" * 70)
+                        print("PROVISIONED CREDENTIALS (Secure Delivery for Testing):")
+                        print("=" * 70)
+                        for spec in ACCOUNT_SPECS:
+                            key = spec["key"]
+                            print(f"  Role:      {spec['role']}")
+                            print(f"  Name:      {spec['full_name']}")
+                            print(f"  Email:     {spec['email']}")
+                            print(f"  Portal:    {spec['portal']}")
+                            print(f"  Dashboard: {spec['dashboard']}")
+                            if key in existing_emails and not args.update_passwords:
+                                print("  Password:  [PRESERVED EXISTING PASSWORD]")
+                            else:
+                                print(f"  Password:  {passwords[key]}")
+                            print("-" * 50)
 
             except Exception as exc:
                 session.rollback()
-                print(f"\n[ERROR] Provisioning failed and was rolled back cleanly: {exc}")
+                if saved_path is not None:
+                    saved_path.unlink(missing_ok=True)
+                err_detail = str(exc) if isinstance(exc, ProvisioningError) else type(exc).__name__
+                print(f"\n[ERROR] Provisioning failed and was rolled back cleanly: {err_detail}")
                 sys.exit(3)
     finally:
         engine.dispose()

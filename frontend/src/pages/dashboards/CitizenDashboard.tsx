@@ -58,7 +58,7 @@ export const CitizenDashboard: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'dashboard' | 'my-reports'>('dashboard');
 
   const loadUser = useCallback(() => {
-    const token = localStorage.getItem('nammaclean.access_token');
+    const token = apiClient.getTokenForAllowedRoles(['CITIZEN']) ?? apiClient.getToken();
     if (!token) {
       setCurrentUser(null);
       setUserReports(null);
@@ -82,7 +82,7 @@ export const CitizenDashboard: React.FC = () => {
   }, []);
 
   const loadUserReports = useCallback(() => {
-    const token = localStorage.getItem('nammaclean.access_token');
+    const token = apiClient.getTokenForAllowedRoles(['CITIZEN']) ?? apiClient.getToken();
     if (!token) {
       setUserReports(null);
       return;

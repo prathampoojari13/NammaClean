@@ -15,6 +15,7 @@ import {
 import { Button } from '../ui/Button';
 import { Alert } from '../ui/Alert';
 import { Spinner } from '../ui/Spinner';
+import { apiClient } from '../../api/client';
 import {
   createDumpingReport,
   uploadReportEvidence,
@@ -80,10 +81,10 @@ export const ReportDumpingModal: React.FC<ReportDumpingModalProps> = ({
   const [failedUploads, setFailedUploads] = useState<{ file: File; reason: string }[]>([]);
   const [isComplete, setIsComplete] = useState(false);
 
-  // Authentication check
-  const token = localStorage.getItem('nammaclean.access_token');
-  const userRole = localStorage.getItem('nammaclean.user_role');
-  const isCitizen = Boolean(token) && (!userRole || userRole === 'CITIZEN');
+  // Authentication check (never trust client-side role storage as authorization)
+  const token = apiClient.getTokenForAllowedRoles(['CITIZEN']) ?? apiClient.getToken();
+  const cachedUser = apiClient.getCachedUser(token);
+  const isCitizen = Boolean(token) && (!cachedUser || cachedUser.role === 'CITIZEN');
 
   // Resolve human-readable place name
   const resolvePlaceName = useCallback(async (lat: number, lon: number, method: 'gps' | 'search' | 'manual') => {

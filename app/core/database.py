@@ -7,8 +7,22 @@ from sqlalchemy.ext.asyncio import (
 )
 from sqlalchemy.orm import declarative_base
 from sqlalchemy import text
+from sqlalchemy.engine import make_url
 
 from app.core.config import settings
+
+
+def get_async_connect_args(database_url: str) -> Dict[str, Any]:
+    """
+    Returns driver connect_args for asyncpg.
+    Disables prepared-statement caching only for PgBouncer pooled Neon hostnames (-pooler)
+    while leaving direct, Render, and local PostGIS connections unchanged.
+    """
+    host = make_url(database_url).host or ""
+    if "-pooler" in host:
+        return {"statement_cache_size": 0}
+    return {}
+
 
 # Create async engine for high-performance non-blocking queries
 engine = create_async_engine(
@@ -17,6 +31,7 @@ engine = create_async_engine(
     pool_pre_ping=True,  # Automatically check if connection is alive before using
     pool_size=10,
     max_overflow=20,
+    connect_args=get_async_connect_args(settings.async_database_url),
 )
 
 # Async session factory

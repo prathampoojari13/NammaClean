@@ -3,6 +3,8 @@ Core security primitives for NammaClean.
 Handles password hashing and verification using Argon2id via pwdlib.
 """
 
+import hashlib
+import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Optional, Dict, Any
@@ -184,5 +186,30 @@ def decode_access_token(token: str) -> Dict[str, Any]:
         raise InvalidTokenError("Token identifier ('jti') must be a valid UUID string.")
 
     return payload
+
+
+def generate_refresh_token() -> str:
+    """
+    Generates a cryptographically secure random refresh token (384 bits of entropy).
+    Never store or log this raw value; persist only its SHA-256 hash.
+    """
+    return secrets.token_urlsafe(48)
+
+
+def hash_refresh_token(raw_token: str) -> str:
+    """
+    Returns the SHA-256 hex digest of a refresh token for database storage and lookup.
+    """
+    if not raw_token or not raw_token.strip():
+        raise ValueError("Refresh token cannot be empty.")
+    return hashlib.sha256(raw_token.strip().encode("utf-8")).hexdigest()
+
+
+def get_refresh_token_expiry(now: Optional[datetime] = None) -> datetime:
+    """
+    Computes the UTC expiration timestamp for a newly issued refresh token.
+    """
+    base = now or datetime.now(timezone.utc)
+    return base + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS)
 
 

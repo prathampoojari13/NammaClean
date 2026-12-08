@@ -76,7 +76,7 @@ def pytest_sessionstart(session: pytest.Session) -> None:
 
                 rev_res = await conn.execute(text("SELECT version_num FROM alembic_version;"))
                 actual_rev = rev_res.scalar_one_or_none()
-                if actual_rev not in ("a1b2c3d4e5f6", "b2c3d4e5f6a7"):
+                if actual_rev not in ("a1b2c3d4e5f6", "b2c3d4e5f6a7", "c3d4e5f6a7b8"):
                     raise RuntimeError(
                         f"FATAL: Database guard failed! Expected revision 'b2c3d4e5f6a7', found '{actual_rev}'. Aborting."
                     )

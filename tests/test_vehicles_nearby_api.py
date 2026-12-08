@@ -149,9 +149,18 @@ async def test_nearby_vehicles_postgis_query_sorting_privacy_and_filters(
         assert resp.status_code == 200
         body = resp.json()
         assert body["search_radius_m"] == 2000
-        assert len(body["vehicles"]) == 2
+        returned_ids = [v["vehicle_id"] for v in body["vehicles"]]
+        assert str(v_close.id) in returned_ids
+        assert str(v_far.id) in returned_ids
+        for excluded in (v_stale, v_maint, v_unpub, v_nogps):
+            assert str(excluded.id) not in returned_ids
 
-        first, second = body["vehicles"]
+        test_vehicles = [
+            v for v in body["vehicles"] if v["vehicle_id"] in {str(v_close.id), str(v_far.id)}
+        ]
+        assert len(test_vehicles) == 2
+
+        first, second = test_vehicles
         assert first["vehicle_id"] == str(v_close.id)
         assert second["vehicle_id"] == str(v_far.id)
         assert 100 <= first["distance_m"] < second["distance_m"] < 2000

@@ -32,7 +32,7 @@ export async function uploadReportEvidence(
 ): Promise<ReportEvidence> {
   const formData = new FormData();
   formData.append('file', file, file.name);
-  return apiClient.postForm<ReportEvidence>(`/reports/${reportId}/evidence`, formData);
+  return apiClient.postFormDirect<ReportEvidence>(`/reports/${reportId}/evidence`, formData);
 }
 
 /**
