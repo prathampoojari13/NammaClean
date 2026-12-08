@@ -157,3 +157,24 @@ test('7. Telemetry network failure preserves driver state and logs diagnostic er
   assert.equal(updatedState.lastCoords.latitude, 13.1331);
   assert.equal(updatedState.lastError, 'Failed to fetch');
 });
+
+import fs from 'node:fs';
+import path from 'node:path';
+
+test('8. Driver sidebar and dashboard expose Attendance OTP workflow tab', () => {
+  const sidebarSrc = fs.readFileSync(
+    path.resolve('src/components/layout/CitizenSidebar.tsx'),
+    'utf8'
+  );
+  const driverDashSrc = fs.readFileSync(
+    path.resolve('src/pages/dashboards/DriverDashboard.tsx'),
+    'utf8'
+  );
+
+  assert.match(sidebarSrc, /id:\s*'attendance',\s*label:\s*'Attendance'/);
+  assert.match(driverDashSrc, /export type DriverTab\s*=\s*'dashboard'\s*\|\s*'tracking'\s*\|\s*'vehicle'\s*\|\s*'attendance'\s*\|\s*'profile'/);
+  assert.match(driverDashSrc, /requestAttendanceOtp/);
+  assert.match(driverDashSrc, /verifyAttendanceOtp/);
+  assert.match(driverDashSrc, /submitOtpAttendance/);
+  assert.match(driverDashSrc, /submitCheckOut/);
+});

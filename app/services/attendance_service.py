@@ -288,9 +288,9 @@ async def validate_check_in_eligibility(
     if worker is None:
         raise WorkerIneligibleError(f"User with id '{worker_id}' not found.")
 
-    if worker.role != UserRole.SANITATION_WORKER.value:
+    if worker.role not in (UserRole.SANITATION_WORKER.value, UserRole.DRIVER.value):
         raise WorkerIneligibleError(
-            f"User '{worker_id}' has role '{worker.role}', but only sanitation workers can record attendance."
+            f"User '{worker_id}' has role '{worker.role}', which is not eligible for attendance check-in."
         )
 
     if worker.status != UserStatus.ACTIVE.value:
@@ -499,8 +499,12 @@ async def record_check_out(
     res_worker = await session.execute(stmt_worker)
     worker = res_worker.scalars().first()
 
-    if worker is None or worker.role != UserRole.SANITATION_WORKER.value or worker.status != UserStatus.ACTIVE.value:
-        raise WorkerIneligibleError(f"Worker '{worker_id}' is not an active sanitation worker.")
+    if (
+        worker is None
+        or worker.role not in (UserRole.SANITATION_WORKER.value, UserRole.DRIVER.value)
+        or worker.status != UserStatus.ACTIVE.value
+    ):
+        raise WorkerIneligibleError(f"Worker '{worker_id}' is not an active eligible staff member.")
 
     stmt_assignment = select(UserWardAssignment).where(
         UserWardAssignment.user_id == worker_id,

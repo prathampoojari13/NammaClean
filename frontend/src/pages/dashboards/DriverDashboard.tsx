@@ -30,13 +30,25 @@ import {
   endDriverDuty,
   sendDriverLocationPing,
 } from '../../api/drivers';
+import {
+  requestAttendanceOtp,
+  verifyAttendanceOtp,
+  submitOtpAttendance,
+  submitCheckOut,
+  getWorkerTodayAttendance,
+  getWorkerAssignment,
+  isOtpDispatchConfirmed,
+  type AttendanceDailyItem,
+  type AttendanceOtpIssueResponse,
+  type WorkerAssignment,
+} from '../../api/attendance';
 import type {
   DriverMeResponse,
   User as UserType,
 } from '../../types';
 import '../../styles/citizen-dashboard.css';
 
-export type DriverTab = 'dashboard' | 'tracking' | 'vehicle' | 'profile';
+export type DriverTab = 'dashboard' | 'tracking' | 'vehicle' | 'attendance' | 'profile';
 
 interface RecentLog {
   id: string;
@@ -82,6 +94,27 @@ export const DriverDashboard: React.FC = () => {
   const [lastPingTime, setLastPingTime] = useState<Date | null>(null);
   const [activityLogs, setActivityLogs] = useState<RecentLog[]>([]);
 
+  // Driver Attendance & OTP State
+  const [todayAttendance, setTodayAttendance] = useState<AttendanceDailyItem | null>(null);
+  const [driverAssignment, setDriverAssignment] = useState<WorkerAssignment | null>(null);
+  const [attendanceHistory, setAttendanceHistory] = useState<AttendanceDailyItem[]>([]);
+  const [otpChallenge, setOtpChallenge] = useState<AttendanceOtpIssueResponse | null>(null);
+  const [otpInput, setOtpInput] = useState('');
+  const [otpVerified, setOtpVerified] = useState(false);
+  const [otpCountdown, setOtpCountdown] = useState(0);
+  const [attGpsCoords, setAttGpsCoords] = useState<{
+    latitude: number;
+    longitude: number;
+    accuracy?: number;
+  } | null>(null);
+  const [isRequestingOtp, setIsRequestingOtp] = useState(false);
+  const [isVerifyingOtp, setIsVerifyingOtp] = useState(false);
+  const [isFetchingAttGps, setIsFetchingAttGps] = useState(false);
+  const [isSubmittingCheckIn, setIsSubmittingCheckIn] = useState(false);
+  const [isSubmittingCheckOut, setIsSubmittingCheckOut] = useState(false);
+  const [attendanceError, setAttendanceError] = useState<string | null>(null);
+  const [attendanceSuccess, setAttendanceSuccess] = useState<string | null>(null);
+
   // Leaflet Map Refs
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const trackingMapContainerRef = useRef<HTMLDivElement | null>(null);
@@ -104,16 +137,22 @@ export const DriverDashboard: React.FC = () => {
   // 1. Load Driver Profile, Context & User Data
   const loadDriverData = useCallback(async () => {
     try {
-      // Parallel fetch for driver context and auth profile
-      const [contextData, userData] = await Promise.all([
+      // Parallel fetch for driver context, auth profile, and attendance state
+      const [contextData, userData, todayAtt, assignmentData, historyData] = await Promise.all([
         getDriverMe(),
         apiClient.get<UserType>('/users/me').catch(() => null),
+        getWorkerTodayAttendance(),
+        getWorkerAssignment(),
+        apiClient.get<AttendanceDailyItem[]>('/worker/attendance/history?limit=10').catch(() => []),
       ]);
 
       setDriverContext(contextData);
       if (userData) {
         setCurrentUser(userData);
       }
+      setTodayAttendance(todayAtt);
+      setDriverAssignment(assignmentData);
+      setAttendanceHistory(Array.isArray(historyData) ? historyData : []);
 
       if (contextData.assigned_vehicle && contextData.assigned_vehicle.latitude && contextData.assigned_vehicle.longitude) {
         setLastCoords({
@@ -135,6 +174,191 @@ export const DriverDashboard: React.FC = () => {
   useEffect(() => {
     loadDriverData();
   }, [loadDriverData]);
+
+  useEffect(() => {
+    if (otpCountdown <= 0) return;
+    const timer = window.setInterval(() => {
+      setOtpCountdown((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [otpCountdown]);
+
+  const handleRequestAttendanceOtp = async () => {
+    setAttendanceError(null);
+    setAttendanceSuccess(null);
+    setIsRequestingOtp(true);
+    try {
+      const res = await requestAttendanceOtp();
+      if (!isOtpDispatchConfirmed(res)) {
+        setAttendanceError(res.message || 'OTP delivery could not be confirmed.');
+        return;
+      }
+      setOtpChallenge(res);
+      setOtpVerified(false);
+      setOtpInput('');
+      setOtpCountdown(res.expires_in_seconds || 300);
+      setAttendanceSuccess(res.message || 'Verification code sent to your registered email.');
+    } catch (err: unknown) {
+      const msg = typeof err === 'object' && err !== null && 'detail' in err
+        ? String((err as { detail: unknown }).detail)
+        : 'Failed to request attendance OTP.';
+      setAttendanceError(msg);
+    } finally {
+      setIsRequestingOtp(false);
+    }
+  };
+
+  const handleVerifyAttendanceOtp = async () => {
+    if (!otpChallenge) return;
+    const cleanOtp = otpInput.trim();
+    if (!/^\d{6}$/.test(cleanOtp)) {
+      setAttendanceError('Please enter a valid 6-digit numeric OTP.');
+      return;
+    }
+    setAttendanceError(null);
+    setAttendanceSuccess(null);
+    setIsVerifyingOtp(true);
+    try {
+      const res = await verifyAttendanceOtp(otpChallenge.challenge_id, cleanOtp);
+      if (res.verified) {
+        setOtpVerified(true);
+        setAttendanceSuccess(res.message || 'OTP verified. Capture your GPS location to complete check-in.');
+      }
+    } catch (err: unknown) {
+      const msg = typeof err === 'object' && err !== null && 'detail' in err
+        ? String((err as { detail: unknown }).detail)
+        : 'OTP verification failed.';
+      setAttendanceError(msg);
+    } finally {
+      setIsVerifyingOtp(false);
+    }
+  };
+
+  const handleCaptureAttendanceGps = () => {
+    if (!navigator.geolocation) {
+      setAttendanceError('Geolocation is not supported by your browser.');
+      return;
+    }
+    setAttendanceError(null);
+    setIsFetchingAttGps(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setAttGpsCoords({
+          latitude: pos.coords.latitude,
+          longitude: pos.coords.longitude,
+          accuracy: pos.coords.accuracy,
+        });
+        setIsFetchingAttGps(false);
+      },
+      (err) => {
+        setIsFetchingAttGps(false);
+        if (err.code === err.PERMISSION_DENIED) {
+          setAttendanceError('Location permission denied. Please enable GPS access in your browser settings.');
+        } else if (err.code === err.POSITION_UNAVAILABLE) {
+          setAttendanceError('GPS position unavailable. Please move to an open area and retry.');
+        } else if (err.code === err.TIMEOUT) {
+          setAttendanceError('GPS location request timed out. Please try again.');
+        } else {
+          setAttendanceError('Unable to retrieve GPS coordinates.');
+        }
+      },
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
+    );
+  };
+
+  const handleOtpCheckIn = async () => {
+    if (!otpChallenge || !otpVerified) {
+      setAttendanceError('Please request and verify your 6-digit OTP first.');
+      return;
+    }
+    if (!attGpsCoords) {
+      setAttendanceError('Please capture your current GPS coordinates before checking in.');
+      return;
+    }
+    setAttendanceError(null);
+    setAttendanceSuccess(null);
+    setIsSubmittingCheckIn(true);
+    try {
+      const res = await submitOtpAttendance({
+        challengeId: otpChallenge.challenge_id,
+        latitude: attGpsCoords.latitude,
+        longitude: attGpsCoords.longitude,
+        accuracy_meters: attGpsCoords.accuracy,
+        wardId: driverAssignment?.ward_id,
+        musterPointId: driverAssignment?.muster_point_id,
+      });
+      setAttendanceSuccess(res.message);
+      setOtpChallenge(null);
+      setOtpInput('');
+      setOtpVerified(false);
+      setOtpCountdown(0);
+      await loadDriverData();
+    } catch (err: unknown) {
+      const msg = typeof err === 'object' && err !== null && 'detail' in err
+        ? String((err as { detail: unknown }).detail)
+        : 'Failed to submit attendance check-in.';
+      setAttendanceError(msg);
+    } finally {
+      setIsSubmittingCheckIn(false);
+    }
+  };
+
+  const handleAttendanceCheckOut = async () => {
+    setAttendanceError(null);
+    setAttendanceSuccess(null);
+    const performCheckOut = async (lat: number, lon: number, acc?: number) => {
+      setIsSubmittingCheckOut(true);
+      try {
+        const res = await submitCheckOut({
+          latitude: lat,
+          longitude: lon,
+          accuracy_meters: acc,
+          wardId: todayAttendance?.ward_id || driverAssignment?.ward_id,
+          musterPointId: todayAttendance?.muster_point_id || driverAssignment?.muster_point_id,
+        });
+        setAttendanceSuccess(res.message);
+        await loadDriverData();
+      } catch (err: unknown) {
+        const msg = typeof err === 'object' && err !== null && 'detail' in err
+          ? String((err as { detail: unknown }).detail)
+          : 'Failed to submit check-out.';
+        setAttendanceError(msg);
+      } finally {
+        setIsSubmittingCheckOut(false);
+      }
+    };
+
+    if (!navigator.geolocation) {
+      setAttendanceError('Geolocation is not supported by your browser.');
+      return;
+    }
+    setIsFetchingAttGps(true);
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        setIsFetchingAttGps(false);
+        const coords = {
+          latitude: pos.coords.latitude,
+          longitude: pos.coords.longitude,
+          accuracy: pos.coords.accuracy,
+        };
+        setAttGpsCoords(coords);
+        await performCheckOut(coords.latitude, coords.longitude, coords.accuracy);
+      },
+      (err) => {
+        setIsFetchingAttGps(false);
+        if (err.code === err.PERMISSION_DENIED) {
+          setAttendanceError('Location permission denied. GPS access is required for check-out.');
+        } else if (err.code === err.POSITION_UNAVAILABLE) {
+          setAttendanceError('GPS position unavailable. Please move to an open area and retry check-out.');
+        } else if (err.code === err.TIMEOUT) {
+          setAttendanceError('GPS location request timed out. Please retry check-out.');
+        } else {
+          setAttendanceError('GPS location is required for attendance check-out.');
+        }
+      },
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
+    );
+  };
 
   // 2. Transmit GPS Position to Backend
   const transmitLocation = useCallback(
@@ -1495,7 +1719,234 @@ export const DriverDashboard: React.FC = () => {
               </div>
             )}
 
-            {/* TAB 4: DRIVER PROFILE & MUNICIPAL DIRECTORY */}
+            {/* TAB 4: DRIVER ATTENDANCE & OTP VERIFICATION */}
+            {activeTab === 'attendance' && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+                {attendanceError && (
+                  <Alert type="danger" title="Attendance Notice">
+                    {attendanceError}
+                  </Alert>
+                )}
+                {attendanceSuccess && (
+                  <Alert type="success" title="Success">
+                    {attendanceSuccess}
+                  </Alert>
+                )}
+
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))',
+                    gap: '1.25rem',
+                  }}
+                >
+                  {/* Card 1: Today's Status & Assigned Muster Depot */}
+                  <div
+                    style={{
+                      backgroundColor: '#FFFFFF',
+                      borderRadius: '16px',
+                      padding: '1.5rem',
+                      border: '1px solid #D5E3D7',
+                      boxShadow: '0 2px 8px rgba(0,0,0,0.04)',
+                    }}
+                  >
+                    <h3 style={{ margin: '0 0 0.75rem 0', fontSize: '1.05rem', fontWeight: 700, color: '#063321' }}>
+                      Today&apos;s Attendance Status
+                    </h3>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem', fontSize: '0.9rem', color: '#334155' }}>
+                      <div>
+                        <strong>Ward:</strong> {driverAssignment?.ward_name || driverContext?.assigned_ward?.display_name || 'Not assigned'}
+                      </div>
+                      <div>
+                        <strong>Muster Station:</strong>{' '}
+                        {driverAssignment?.muster_point_name
+                          ? `${driverAssignment.muster_point_name} (${driverAssignment.geofence_radius_meters ?? 150}m geofence)`
+                          : 'No active muster station assigned'}
+                      </div>
+                      <div>
+                        <strong>Status:</strong>{' '}
+                        <span
+                          style={{
+                            padding: '2px 10px',
+                            borderRadius: '999px',
+                            fontWeight: 700,
+                            fontSize: '0.8rem',
+                            backgroundColor: todayAttendance?.status === 'PRESENT' ? '#DCFCE7' : todayAttendance ? '#FEF3C7' : '#F1F5F9',
+                            color: todayAttendance?.status === 'PRESENT' ? '#166534' : todayAttendance ? '#92400E' : '#475569',
+                          }}
+                        >
+                          {todayAttendance ? todayAttendance.status : 'NOT CHECKED IN'}
+                        </span>
+                      </div>
+                      {todayAttendance?.check_in_at && (
+                        <div>
+                          <strong>Checked In:</strong> {new Date(todayAttendance.check_in_at).toLocaleTimeString()}
+                        </div>
+                      )}
+                      {todayAttendance?.check_out_at && (
+                        <div>
+                          <strong>Checked Out:</strong> {new Date(todayAttendance.check_out_at).toLocaleTimeString()}
+                        </div>
+                      )}
+                      {todayAttendance?.exception_reason && (
+                        <div style={{ color: '#B45309', fontSize: '0.85rem' }}>
+                          <strong>Note:</strong> {todayAttendance.exception_reason}
+                        </div>
+                      )}
+                    </div>
+
+                    {todayAttendance && !todayAttendance.check_out_at && (
+                      <div style={{ marginTop: '1.25rem' }}>
+                        <Button
+                          variant="secondary"
+                          onClick={handleAttendanceCheckOut}
+                          disabled={isSubmittingCheckOut || isFetchingAttGps}
+                        >
+                          {isSubmittingCheckOut ? 'Checking Out...' : 'Submit Shift Check-Out'}
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Card 2: OTP + GPS Geofence Check-In */}
+                  <div
+                    style={{
+                      backgroundColor: '#FFFFFF',
+                      borderRadius: '16px',
+                      padding: '1.5rem',
+                      border: '1px solid #D5E3D7',
+                      boxShadow: '0 2px 8px rgba(0,0,0,0.04)',
+                    }}
+                  >
+                    <h3 style={{ margin: '0 0 0.75rem 0', fontSize: '1.05rem', fontWeight: 700, color: '#063321' }}>
+                      OTP &amp; Geofence Check-In
+                    </h3>
+
+                    {todayAttendance ? (
+                      <p style={{ margin: 0, color: '#166534', fontSize: '0.9rem' }}>
+                        Attendance is already recorded for today ({todayAttendance.status}).
+                      </p>
+                    ) : (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
+                        <div>
+                          <Button
+                            onClick={handleRequestAttendanceOtp}
+                            disabled={isRequestingOtp}
+                          >
+                            {isRequestingOtp ? 'Sending OTP...' : otpChallenge ? 'Resend Attendance OTP' : '1. Request Email OTP'}
+                          </Button>
+                          {otpChallenge && (
+                            <div style={{ marginTop: '0.4rem', fontSize: '0.82rem', color: '#475569' }}>
+                              Expires in {Math.floor(otpCountdown / 60)}:{String(otpCountdown % 60).padStart(2, '0')}
+                              {otpChallenge.dev_otp ? ` (Dev OTP: ${otpChallenge.dev_otp})` : ''}
+                            </div>
+                          )}
+                        </div>
+
+                        {otpChallenge && (
+                          <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              maxLength={6}
+                              value={otpInput}
+                              onChange={(e) => setOtpInput(e.target.value.replace(/\D/g, ''))}
+                              placeholder="Enter 6-digit OTP"
+                              disabled={otpVerified}
+                              style={{
+                                padding: '0.55rem 0.75rem',
+                                borderRadius: '8px',
+                                border: '1px solid #CBD5E1',
+                                fontSize: '0.95rem',
+                                width: '160px',
+                              }}
+                            />
+                            <Button
+                              variant="secondary"
+                              onClick={handleVerifyAttendanceOtp}
+                              disabled={isVerifyingOtp || otpVerified || otpInput.length !== 6}
+                            >
+                              {otpVerified ? 'Verified' : isVerifyingOtp ? 'Verifying...' : '2. Verify OTP'}
+                            </Button>
+                          </div>
+                        )}
+
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.6rem', alignItems: 'center' }}>
+                          <Button
+                            variant="secondary"
+                            onClick={handleCaptureAttendanceGps}
+                            disabled={isFetchingAttGps}
+                          >
+                            {isFetchingAttGps ? 'Locating...' : '3. Capture GPS'}
+                          </Button>
+                          {attGpsCoords && (
+                            <span style={{ fontSize: '0.82rem', color: '#166534' }}>
+                              {attGpsCoords.latitude.toFixed(5)}, {attGpsCoords.longitude.toFixed(5)} (±{Math.round(attGpsCoords.accuracy || 0)}m)
+                            </span>
+                          )}
+                        </div>
+
+                        <div>
+                          <Button
+                            onClick={handleOtpCheckIn}
+                            disabled={!otpVerified || !attGpsCoords || isSubmittingCheckIn}
+                          >
+                            {isSubmittingCheckIn ? 'Submitting Check-In...' : '4. Complete Check-In'}
+                          </Button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Card 3: Attendance History */}
+                <div
+                  style={{
+                    backgroundColor: '#FFFFFF',
+                    borderRadius: '16px',
+                    padding: '1.5rem',
+                    border: '1px solid #D5E3D7',
+                    boxShadow: '0 2px 8px rgba(0,0,0,0.04)',
+                  }}
+                >
+                  <h3 style={{ margin: '0 0 0.75rem 0', fontSize: '1.05rem', fontWeight: 700, color: '#063321' }}>
+                    Recent Attendance History
+                  </h3>
+                  {attendanceHistory.length === 0 ? (
+                    <p style={{ margin: 0, color: '#64748B', fontSize: '0.9rem' }}>
+                      No attendance records found yet.
+                    </p>
+                  ) : (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                      {attendanceHistory.map((rec) => (
+                        <div
+                          key={rec.id}
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            padding: '0.6rem 0.85rem',
+                            borderRadius: '10px',
+                            backgroundColor: '#F8FAFC',
+                            border: '1px solid #E2E8F0',
+                            fontSize: '0.85rem',
+                          }}
+                        >
+                          <div>
+                            <strong>{rec.attendance_date}</strong> — {rec.muster_point_name || 'Muster Station'}
+                          </div>
+                          <span style={{ fontWeight: 700, color: rec.status === 'PRESENT' ? '#166534' : '#92400E' }}>
+                            {rec.status}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* TAB 5: DRIVER PROFILE & MUNICIPAL DIRECTORY */}
             {activeTab === 'profile' && (
               <div
                 style={{

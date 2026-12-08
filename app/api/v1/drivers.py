@@ -667,40 +667,6 @@ async def start_driver_duty(
         vehicle.last_seen_at = now
         vehicle.is_simulated = False
 
-    # 5. Record daily attendance shift
-    today = now.date()
-    ward_id = vehicle.assigned_ward_id or current_user.ward_id
-    if not ward_id:
-        w_stmt = select(Ward.id).limit(1)
-        w_res = await db.execute(w_stmt)
-        ward_id = w_res.scalar_one_or_none()
-
-    if ward_id:
-        att_stmt = select(AttendanceRecord).where(
-            AttendanceRecord.worker_id == current_user.id,
-            AttendanceRecord.attendance_date == today,
-        )
-        att_res = await db.execute(att_stmt)
-        att_rec = att_res.scalars().first()
-        if att_rec is None:
-            att_rec = AttendanceRecord(
-                id=uuid.uuid4(),
-                worker_id=current_user.id,
-                ward_id=ward_id,
-                attendance_date=today,
-                check_in_at=now,
-                check_in_location=point_geom if (payload.latitude is not None and payload.longitude is not None) else None,
-                check_in_accuracy_meters=payload.accuracy_meters,
-                status="PRESENT",
-            )
-            db.add(att_rec)
-        elif att_rec.check_in_at is None:
-            att_rec.check_in_at = now
-            if payload.latitude is not None and payload.longitude is not None:
-                att_rec.check_in_location = point_geom
-            att_rec.check_in_accuracy_meters = payload.accuracy_meters
-            att_rec.status = "PRESENT"
-
     await db.commit()
     await db.refresh(vehicle)
     await db.refresh(current_user)
@@ -746,19 +712,16 @@ async def end_driver_duty(
     vehicle.status = VehicleStatus.IDLE.value
     vehicle.updated_at = now
 
-    # Record check-out timestamp
-    today = now.date()
-    att_stmt = select(AttendanceRecord).where(
-        AttendanceRecord.worker_id == current_user.id,
-        AttendanceRecord.attendance_date == today,
-    )
-    att_res = await db.execute(att_stmt)
-    att_rec = att_res.scalars().first()
-    if att_rec is not None:
-        att_rec.check_out_at = now
-        if payload.latitude is not None and payload.longitude is not None:
-            att_rec.check_out_location = WKTElement(f"POINT({payload.longitude} {payload.latitude})", srid=4326)
-        if payload.vehicle_condition_notes:
+    # Append post-trip vehicle condition note if a verified attendance record exists for today
+    if payload.vehicle_condition_notes:
+        today = now.date()
+        att_stmt = select(AttendanceRecord).where(
+            AttendanceRecord.worker_id == current_user.id,
+            AttendanceRecord.attendance_date == today,
+        )
+        att_res = await db.execute(att_stmt)
+        att_rec = att_res.scalars().first()
+        if att_rec is not None:
             existing = att_rec.review_notes or ""
             att_rec.review_notes = f"{existing} [Post-trip: {payload.vehicle_condition_notes}]".strip()
 

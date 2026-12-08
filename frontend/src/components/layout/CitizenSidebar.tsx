@@ -44,6 +44,7 @@ export const CitizenSidebar: React.FC<CitizenSidebarProps> = ({
           { id: 'dashboard', label: 'Duty & Status', icon: LayoutDashboard, path: '/driver' },
           { id: 'tracking', label: 'Live GPS', icon: Navigation, path: '/driver' },
           { id: 'vehicle', label: 'Vehicle Info', icon: Truck, path: '/driver' },
+          { id: 'attendance', label: 'Attendance', icon: CalendarCheck, path: '/driver' },
           { id: 'profile', label: 'Profile', icon: User, path: '/driver' },
         ];
       case 'worker':

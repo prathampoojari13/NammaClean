@@ -42,7 +42,7 @@ router = APIRouter(prefix="/worker", tags=["Worker Operations"])
     summary="Get Worker Recurring Schedule & Today's Shift Status",
 )
 async def get_my_schedule(
-    current_user: User = Depends(require_roles(UserRole.SANITATION_WORKER)),
+    current_user: User = Depends(require_roles(UserRole.SANITATION_WORKER, UserRole.DRIVER)),
     db: AsyncSession = Depends(get_db),
 ):
     today = get_kolkata_today()
@@ -205,7 +205,7 @@ async def get_my_route(
 async def get_my_attendance_history(
     limit: int = Query(default=30, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
-    current_user: User = Depends(require_roles(UserRole.SANITATION_WORKER)),
+    current_user: User = Depends(require_roles(UserRole.SANITATION_WORKER, UserRole.DRIVER)),
     db: AsyncSession = Depends(get_db),
 ) -> List[AttendanceDailyItemResponse]:
     stmt = (
