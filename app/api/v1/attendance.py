@@ -672,21 +672,22 @@ async def request_attendance_otp(
             app_env_lower == "development" or getattr(settings, "APP_DEBUG", False) is True
         ) and app_env_lower not in ("production", "staging", "prod")
 
-        dev_otp_val = raw_otp if is_dev_mode else None
-        resend_api_key = (getattr(settings, "RESEND_API_KEY", None) or "").strip()
-        smtp_host = (getattr(settings, "SMTP_HOST", None) or "").strip()
+        from app.services.email_service import resolve_email_provider, send_attendance_otp_email
 
-        if not is_dev_mode and not resend_api_key and not smtp_host:
+        dev_otp_val = raw_otp if is_dev_mode else None
+        smtp_host = (getattr(settings, "SMTP_HOST", None) or "").strip()
+        email_provider = resolve_email_provider()
+
+        if not is_dev_mode and email_provider is None:
             otp_manager.invalidate_challenge(challenge_id, current_user.id)
-            logger.error("No email provider configured (RESEND_API_KEY / SMTP_HOST) in non-development environment (%s).", app_env_lower or "unknown")
+            logger.error("No email provider configured (EMAIL_PROVIDER / SMTP_HOST / RESEND_API_KEY) in non-development environment (%s).", app_env_lower or "unknown")
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="Email verification service is not configured. Please contact your supervisor.",
             )
 
         delivery_status = "LOCAL_DEV_SIMULATED"
-        if resend_api_key or smtp_host:
-            from app.services.email_service import send_attendance_otp_email
+        if email_provider is not None:
             try:
                 import asyncio
                 # Await delivery with strict timeout to prevent false positives
@@ -696,7 +697,7 @@ async def request_attendance_otp(
                 )
                 if smtp_success:
                     delivery_status = (
-                        "DISPATCHED_SMTP_RESEND" if resend_api_key else f"DISPATCHED_SMTP_{smtp_host}"
+                        "DISPATCHED_SMTP_RESEND" if email_provider == "resend" else f"DISPATCHED_SMTP_{smtp_host}"
                     )
                 else:
                     otp_manager.invalidate_challenge(challenge_id, current_user.id)
@@ -705,14 +706,14 @@ async def request_attendance_otp(
                         current_user.id,
                         delivery_detail,
                     )
-                    delivery_status = "EMAIL_DELIVERY_FAILED" if resend_api_key else "SMTP_FAILED"
+                    delivery_status = "EMAIL_DELIVERY_FAILED" if email_provider == "resend" else "SMTP_FAILED"
                     raise HTTPException(
                         status_code=status.HTTP_502_BAD_GATEWAY,
                         detail="Unable to deliver verification code via email server. Please notify your supervisor or try again.",
                     )
             except asyncio.TimeoutError:
                 otp_manager.invalidate_challenge(challenge_id, current_user.id)
-                logger.warning("SMTP delivery timed out after 10s for worker %s", current_user.id)
+                logger.warning("Email delivery timed out after 10s for user %s", current_user.id)
                 delivery_status = "SMTP_TIMEOUT"
                 raise HTTPException(
                     status_code=status.HTTP_504_GATEWAY_TIMEOUT,
@@ -722,7 +723,7 @@ async def request_attendance_otp(
                 raise
             except Exception as e:
                 otp_manager.invalidate_challenge(challenge_id, current_user.id)
-                logger.warning("Unexpected error during SMTP dispatch: %s", str(e))
+                logger.warning("Unexpected error during email dispatch: %s", type(e).__name__)
                 delivery_status = "SMTP_FAILED"
                 raise HTTPException(
                     status_code=status.HTTP_502_BAD_GATEWAY,
