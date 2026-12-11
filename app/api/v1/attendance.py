@@ -256,7 +256,7 @@ async def qr_check_in(
 )
 async def check_out(
     payload: AttendanceCheckOutRequest,
-    current_user: User = Depends(require_roles(UserRole.SANITATION_WORKER)),
+    current_user: User = Depends(require_roles(UserRole.SANITATION_WORKER, UserRole.DRIVER)),
     db: AsyncSession = Depends(get_db),
 ) -> AttendanceCheckOutResponse:
     """
@@ -626,7 +626,7 @@ from app.schemas.attendance import (
     description="Dispatches a secure, single-use 6-digit OTP to the authenticated worker's registered email.",
 )
 async def request_attendance_otp(
-    current_user: User = Depends(require_roles(UserRole.SANITATION_WORKER)),
+    current_user: User = Depends(require_roles(UserRole.SANITATION_WORKER, UserRole.DRIVER)),
     db: Optional[AsyncSession] = Depends(get_db),
 ) -> AttendanceOtpIssueResponse:
     if isinstance(db, AsyncSession):
@@ -761,7 +761,7 @@ async def request_attendance_otp(
 )
 async def verify_attendance_otp(
     payload: AttendanceOtpVerifyRequest,
-    current_user: User = Depends(require_roles(UserRole.SANITATION_WORKER)),
+    current_user: User = Depends(require_roles(UserRole.SANITATION_WORKER, UserRole.DRIVER)),
 ) -> AttendanceOtpVerifyResponse:
     is_valid, msg, _ = otp_manager.verify_otp_detailed(
         challenge_id=payload.challenge_id,
@@ -789,7 +789,7 @@ async def verify_attendance_otp(
 )
 async def otp_check_in(
     payload: AttendanceOtpCheckInRequest,
-    current_user: User = Depends(require_roles(UserRole.SANITATION_WORKER)),
+    current_user: User = Depends(require_roles(UserRole.SANITATION_WORKER, UserRole.DRIVER)),
     db: AsyncSession = Depends(get_db),
 ) -> AttendanceQrCheckInResponse:
     # 1. Validate and redeem OTP challenge
@@ -960,7 +960,7 @@ async def otp_check_in(
     description="Returns the authenticated worker's attendance record for the current workday.",
 )
 async def get_worker_today_attendance(
-    current_user: User = Depends(require_roles(UserRole.SANITATION_WORKER)),
+    current_user: User = Depends(require_roles(UserRole.SANITATION_WORKER, UserRole.DRIVER)),
     db: AsyncSession = Depends(get_db),
 ) -> Optional[AttendanceDailyItemResponse]:
     today = get_kolkata_workday_date(utc_now())
@@ -1018,7 +1018,7 @@ async def get_worker_today_attendance(
     description="Returns the active ward and muster point assigned to the authenticated worker.",
 )
 async def get_worker_assignment(
-    current_user: User = Depends(require_roles(UserRole.SANITATION_WORKER)),
+    current_user: User = Depends(require_roles(UserRole.SANITATION_WORKER, UserRole.DRIVER)),
     db: AsyncSession = Depends(get_db),
 ) -> WorkerAssignmentResponse:
     stmt = (

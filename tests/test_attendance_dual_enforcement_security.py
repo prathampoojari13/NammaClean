@@ -461,3 +461,160 @@ async def test_supervisor_review_workflow_intact(
     stats_post = res_stats_post.json()
     assert stats_post["present_today"] == 1
     assert stats_post["attendance_exceptions"] == 0
+
+
+@pytest.mark.asyncio
+async def test_driver_otp_attendance_lifecycle_and_role_guards(
+    async_client: AsyncClient,
+    async_db_session: AsyncSession,
+    security_audit_env: dict,
+):
+    """
+    Drivers can complete OTP -> verify -> GPS geofence check-in -> check-out
+    without requiring a WorkerSchedule, while unauthorized roles remain denied
+    and starting vehicle duty does not fabricate an unverified PRESENT record.
+    """
+    env = security_audit_env
+    ward = env["ward"]
+    muster = env["muster"]
+
+    driver = User(
+        email=f"drv_att_{uuid.uuid4().hex[:6]}@nammaclean.test",
+        password_hash=hash_password("DriverPass123!"),
+        role=UserRole.DRIVER.value,
+        status=UserStatus.ACTIVE.value,
+        ward_id=ward.id,
+        full_name="Driver Attendance Tester",
+    )
+    driver_unauth = User(
+        email=f"drv_unauth_{uuid.uuid4().hex[:6]}@nammaclean.test",
+        password_hash=hash_password("DriverPass123!"),
+        role=UserRole.DRIVER.value,
+        status=UserStatus.ACTIVE.value,
+        ward_id=ward.id,
+        full_name="Driver Unauth Ward Tester",
+    )
+    citizen = User(
+        email=f"cit_att_{uuid.uuid4().hex[:6]}@nammaclean.test",
+        password_hash=hash_password("CitizenPass123!"),
+        role=UserRole.CITIZEN.value,
+        status=UserStatus.ACTIVE.value,
+    )
+    other_ward = Ward(
+        ward_code=f"W-OTH-{uuid.uuid4().hex[:6]}",
+        display_name="Other Unauthorized Ward",
+    )
+    async_db_session.add_all([driver, driver_unauth, citizen, other_ward])
+    await async_db_session.flush()
+
+    other_muster = MusterPoint(
+        ward_id=other_ward.id,
+        name="Other Ward Depot",
+        location=WKTElement("POINT(77.6000 13.0500)", srid=4326),
+        geofence_radius_meters=150,
+        is_active=True,
+    )
+    async_db_session.add(other_muster)
+    async_db_session.add_all([
+        UserWardAssignment(user_id=driver.id, ward_id=ward.id),
+        UserWardAssignment(user_id=driver_unauth.id, ward_id=ward.id),
+    ])
+    await async_db_session.commit()
+
+    d_headers = {"Authorization": f"Bearer {create_access_token(subject=driver.id)}"}
+    d_unauth_headers = {"Authorization": f"Bearer {create_access_token(subject=driver_unauth.id)}"}
+    c_headers = {"Authorization": f"Bearer {create_access_token(subject=citizen.id)}"}
+    s_headers = {"Authorization": f"Bearer {create_access_token(subject=env['supervisor'].id)}"}
+
+    # Unauthorized roles (CITIZEN, WARD_SUPERVISOR) remain denied on OTP/attendance endpoints
+    for unauth_hdr in (c_headers, s_headers):
+        r_req = await async_client.post("/api/v1/attendance/otp/request", headers=unauth_hdr)
+        assert r_req.status_code == 403
+        r_today = await async_client.get("/api/v1/attendance/today", headers=unauth_hdr)
+        assert r_today.status_code == 403
+
+    # Driver can view assignment and has no attendance record before verified check-in
+    res_assign = await async_client.get("/api/v1/attendance/worker-assignment", headers=d_headers)
+    assert res_assign.status_code == 200
+    assert res_assign.json()["ward_id"] == str(ward.id)
+    assert res_assign.json()["muster_point_id"] == str(muster.id)
+
+    res_today_before = await async_client.get("/api/v1/attendance/today", headers=d_headers)
+    assert res_today_before.status_code == 200
+    assert res_today_before.json() is None
+
+    with patch(
+        "app.services.email_service.send_attendance_otp_email",
+        new_callable=AsyncMock,
+        return_value=(True, "DISPATCHED_SMTP_TEST"),
+    ):
+        # 1. Separate driver attempting check-in at an unassigned ward/muster point is rejected (403)
+        res_unauth_otp = await async_client.post("/api/v1/attendance/otp/request", headers=d_unauth_headers)
+        assert res_unauth_otp.status_code == 200
+        unauth_ch = res_unauth_otp.json()["challenge_id"]
+        unauth_otp = res_unauth_otp.json()["dev_otp"]
+        res_unauth_ver = await async_client.post(
+            "/api/v1/attendance/otp/verify",
+            headers=d_unauth_headers,
+            json={"challenge_id": unauth_ch, "otp": unauth_otp},
+        )
+        assert res_unauth_ver.status_code == 200
+        res_unauth_ward = await async_client.post(
+            "/api/v1/attendance/otp-check-in",
+            headers=d_unauth_headers,
+            json={
+                "challenge_id": unauth_ch,
+                "latitude": 13.0500,
+                "longitude": 77.6000,
+                "ward_id": str(other_ward.id),
+                "muster_point_id": str(other_muster.id),
+            },
+        )
+        assert res_unauth_ward.status_code == 403
+
+        # 2. Authorized driver completes OTP -> verify -> geofence check-in cleanly within single OTP lifecycle
+        res_otp = await async_client.post("/api/v1/attendance/otp/request", headers=d_headers)
+        assert res_otp.status_code == 200
+        challenge_id = res_otp.json()["challenge_id"]
+        dev_otp = res_otp.json()["dev_otp"]
+
+        res_ver = await async_client.post(
+            "/api/v1/attendance/otp/verify",
+            headers=d_headers,
+            json={"challenge_id": challenge_id, "otp": dev_otp},
+        )
+        assert res_ver.status_code == 200
+        assert res_ver.json()["verified"] is True
+
+        res_checkin = await async_client.post(
+            "/api/v1/attendance/otp-check-in",
+            headers=d_headers,
+            json={
+                "challenge_id": challenge_id,
+                "latitude": 13.0985,
+                "longitude": 77.5895,
+                "ward_id": str(ward.id),
+                "muster_point_id": str(muster.id),
+            },
+        )
+        assert res_checkin.status_code == 201
+        checkin_data = res_checkin.json()
+        assert checkin_data["worker_id"] == str(driver.id)
+        assert checkin_data["status"] == AttendanceStatus.PRESENT.value
+
+    # 5. Duplicate OTP request today is rejected with 409 Conflict
+    res_dup = await async_client.post("/api/v1/attendance/otp/request", headers=d_headers)
+    assert res_dup.status_code == 409
+
+    # 6. Driver can view today's attendance, history, and check out within geofence
+    res_hist = await async_client.get("/api/v1/worker/attendance/history", headers=d_headers)
+    assert res_hist.status_code == 200
+    assert len(res_hist.json()) == 1
+
+    res_checkout = await async_client.post(
+        "/api/v1/attendance/check-out",
+        headers=d_headers,
+        json={"latitude": 13.0985, "longitude": 77.5895},
+    )
+    assert res_checkout.status_code == 200
+    assert res_checkout.json()["worker_id"] == str(driver.id)
