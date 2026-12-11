@@ -4,6 +4,7 @@ Integrates standard SMTP with TLS support, honest delivery status, and graceful 
 """
 
 import asyncio
+import base64
 import logging
 import smtplib
 import socket
@@ -19,6 +20,9 @@ from app.core.config import settings
 logger = logging.getLogger(__name__)
 
 RESEND_API_URL = "https://api.resend.com/emails"
+BREVO_API_URL = "https://api.brevo.com/v3/smtp/email"
+GMAIL_TOKEN_URL = "https://oauth2.googleapis.com/token"
+GMAIL_SEND_URL = "https://gmail.googleapis.com/gmail/v1/users/me/messages/send"
 
 
 def _connect_ipv4_first(host: str, port: int, timeout: float) -> socket.socket:
@@ -81,13 +85,23 @@ def check_smtp_connectivity(timeout_seconds: float = 5.0) -> Dict[str, Any]:
         return {"configured": True, "reachable": False, "port": settings.SMTP_PORT, "error": type(exc).__name__}
 
 
-def _redact_secrets(text: str) -> str:
-    """Scrubs configured SMTP and Resend credentials from error strings before logging or returning."""
+def _redact_secrets(text: str, extra_secrets: Tuple[str, ...] = ()) -> str:
+    """Scrubs configured SMTP, Resend, Brevo, and Gmail OAuth credentials from error strings."""
     redacted = text or ""
-    for secret_attr in ("SMTP_PASSWORD", "RESEND_API_KEY"):
+    for secret_attr in (
+        "SMTP_PASSWORD",
+        "RESEND_API_KEY",
+        "BREVO_API_KEY",
+        "GMAIL_CLIENT_SECRET",
+        "GMAIL_REFRESH_TOKEN",
+    ):
         secret_val = (getattr(settings, secret_attr, None) or "").strip()
         if secret_val:
             redacted = redacted.replace(secret_val, "[REDACTED]")
+    for extra in extra_secrets:
+        extra_clean = (extra or "").strip()
+        if extra_clean:
+            redacted = redacted.replace(extra_clean, "[REDACTED]")
     return redacted
 
 
@@ -164,19 +178,72 @@ def _resolve_resend_sender() -> Optional[str]:
     return smtp_from or None
 
 
+def _resolve_brevo_sender() -> Optional[Dict[str, str]]:
+    """Returns the configured Brevo sender object without assuming an unverified default."""
+    raw_sender = (getattr(settings, "BREVO_FROM_EMAIL", None) or "").strip()
+    if not raw_sender:
+        raw_sender = (getattr(settings, "SMTP_FROM_EMAIL", None) or "").strip()
+    if not raw_sender:
+        return None
+    if "<" in raw_sender and ">" in raw_sender:
+        name_part, addr_part = raw_sender.split("<", 1)
+        email_addr = addr_part.split(">", 1)[0].strip()
+        name_clean = name_part.strip().strip('"')
+        if not email_addr:
+            return None
+        return {"name": name_clean, "email": email_addr} if name_clean else {"email": email_addr}
+    return {"email": raw_sender}
+
+
+def _resolve_gmail_api_sender() -> Optional[str]:
+    """Returns the configured sender address for Gmail API without assuming an unverified default."""
+    gmail_from = (getattr(settings, "GMAIL_FROM_EMAIL", None) or "").strip()
+    if gmail_from:
+        return gmail_from
+    smtp_user = (getattr(settings, "SMTP_USERNAME", None) or "").strip()
+    if smtp_user and "@" in smtp_user:
+        return smtp_user
+    smtp_from = (getattr(settings, "SMTP_FROM_EMAIL", None) or "").strip()
+    if smtp_from and smtp_from != "attendance@nammaclean.karnataka.gov.in":
+        return smtp_from
+    return None
+
+
+def _has_gmail_api_credentials() -> bool:
+    return all(
+        (getattr(settings, attr, None) or "").strip()
+        for attr in ("GMAIL_CLIENT_ID", "GMAIL_CLIENT_SECRET", "GMAIL_REFRESH_TOKEN")
+    )
+
+
 def resolve_email_provider() -> Optional[str]:
     """
-    Determines which configured email provider ('smtp' or 'resend') to use without silent fallback.
-    In 'auto' mode, prefers configured SMTP when Resend is unconfigured or uses the sandbox '@resend.dev' sender.
+    Determines which configured email provider ('gmail_api', 'brevo', 'smtp', or 'resend') to use without silent fallback.
+    In 'auto' mode:
+    1. Prefer Gmail API when OAuth credentials and sender address are configured (HTTPS port 443).
+    2. Prefer Brevo when BREVO_API_KEY and a sender address are configured (HTTPS port 443).
+    3. Otherwise prefer SMTP when SMTP_HOST is configured and Resend is unset or uses '@resend.dev' sandbox.
+    4. Otherwise use Resend when RESEND_API_KEY is configured, or SMTP when SMTP_HOST is configured.
     """
     mode = (getattr(settings, "EMAIL_PROVIDER", "auto") or "auto").strip().lower()
+    gmail_ready = _has_gmail_api_credentials()
+    brevo_key = (getattr(settings, "BREVO_API_KEY", None) or "").strip()
     smtp_host = (getattr(settings, "SMTP_HOST", None) or "").strip()
     resend_key = (getattr(settings, "RESEND_API_KEY", None) or "").strip()
 
+    if mode == "gmail_api":
+        return "gmail_api" if (gmail_ready and _resolve_gmail_api_sender() is not None) else None
+    if mode == "brevo":
+        return "brevo" if brevo_key else None
     if mode == "smtp":
         return "smtp" if smtp_host else None
     if mode == "resend":
         return "resend" if resend_key else None
+
+    if gmail_ready and _resolve_gmail_api_sender() is not None:
+        return "gmail_api"
+    if brevo_key and _resolve_brevo_sender() is not None:
+        return "brevo"
 
     resend_sender = (_resolve_resend_sender() or "").lower()
     is_sandbox_sender = resend_sender.endswith("@resend.dev") or "@resend.dev>" in resend_sender
@@ -246,6 +313,169 @@ async def _send_resend_async(
     return False, f"Resend delivery failed ({_redact_secrets(err_detail)})"
 
 
+async def _send_brevo_async(
+    to_email: str,
+    subject: str,
+    html_body: str,
+    text_body: str,
+) -> Tuple[bool, str]:
+    """
+    Dispatches email via Brevo Transactional Email HTTPS API (port 443) for environments
+    where outbound SMTP is blocked and custom-domain verification is not required.
+    """
+    api_key = (getattr(settings, "BREVO_API_KEY", None) or "").strip()
+    if not api_key:
+        return False, "BREVO_API_KEY is not configured."
+
+    sender = _resolve_brevo_sender()
+    if not sender:
+        return False, "Sender email address is not configured for Brevo."
+
+    payload = {
+        "sender": sender,
+        "to": [{"email": to_email}],
+        "subject": subject,
+        "htmlContent": html_body,
+        "textContent": text_body,
+    }
+    headers = {
+        "api-key": api_key,
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+    }
+
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(8.0, connect=5.0)) as client:
+            response = await client.post(BREVO_API_URL, json=payload, headers=headers)
+    except httpx.TimeoutException as exc:
+        logger.warning("[EmailService] Brevo API request timed out for %s", to_email)
+        raise asyncio.TimeoutError("Brevo API request timed out.") from exc
+    except httpx.RequestError as exc:
+        logger.warning("[EmailService] Brevo connection error for %s: %s", to_email, type(exc).__name__)
+        return False, f"Brevo connection failed: {type(exc).__name__}"
+    except Exception as exc:
+        logger.warning("[EmailService] Unexpected Brevo error for %s: %s", to_email, type(exc).__name__)
+        return False, f"Brevo delivery failed: {type(exc).__name__}"
+
+    if 200 <= response.status_code < 300:
+        logger.info("[EmailService] Successfully sent email to %s via Brevo HTTPS API", to_email)
+        return True, "Email accepted by Brevo API for delivery."
+
+    err_detail = f"HTTP {response.status_code}"
+    try:
+        data = response.json()
+        if isinstance(data, dict) and data.get("message"):
+            err_detail = f"HTTP {response.status_code}: {str(data['message'])[:200]}"
+    except Exception:
+        pass
+    redacted_detail = _redact_secrets(err_detail)
+    logger.warning("[EmailService] Brevo API rejected email to %s (%s)", to_email, redacted_detail)
+    return False, f"Brevo delivery failed ({redacted_detail})"
+
+
+async def _send_gmail_api_async(
+    to_email: str,
+    subject: str,
+    html_body: str,
+    text_body: str,
+) -> Tuple[bool, str]:
+    """
+    Dispatches email via Google Gmail REST API over HTTPS (port 443) using OAuth2 refresh-token exchange.
+    """
+    client_id = (getattr(settings, "GMAIL_CLIENT_ID", None) or "").strip()
+    client_secret = (getattr(settings, "GMAIL_CLIENT_SECRET", None) or "").strip()
+    refresh_token = (getattr(settings, "GMAIL_REFRESH_TOKEN", None) or "").strip()
+    if not (client_id and client_secret and refresh_token):
+        return False, "Gmail API OAuth credentials are not configured."
+
+    sender_email = _resolve_gmail_api_sender()
+    if not sender_email:
+        return False, "Sender email address is not configured for Gmail API."
+
+    msg = MIMEMultipart("alternative")
+    msg["Subject"] = subject
+    msg["From"] = sender_email
+    msg["To"] = to_email
+    msg.attach(MIMEText(text_body, "plain"))
+    msg.attach(MIMEText(html_body, "html"))
+    raw_b64 = base64.urlsafe_b64encode(msg.as_bytes()).decode("ascii")
+
+    access_token = ""
+    try:
+        # Bound each sequential HTTP call to 4.5s so token refresh + send fit within the 10s outer timeout.
+        async with httpx.AsyncClient(timeout=httpx.Timeout(4.5, connect=3.0)) as client:
+            token_resp = await client.post(
+                GMAIL_TOKEN_URL,
+                data={
+                    "client_id": client_id,
+                    "client_secret": client_secret,
+                    "refresh_token": refresh_token,
+                    "grant_type": "refresh_token",
+                },
+            )
+            if not (200 <= token_resp.status_code < 300):
+                tok_err = f"HTTP {token_resp.status_code}"
+                try:
+                    tok_data = token_resp.json()
+                    if isinstance(tok_data, dict):
+                        err_code = tok_data.get("error") or ""
+                        err_desc = tok_data.get("error_description") or ""
+                        combined = ": ".join(p for p in (str(err_code).strip(), str(err_desc).strip()) if p)
+                        if combined:
+                            tok_err = f"HTTP {token_resp.status_code}: {combined[:200]}"
+                except Exception:
+                    pass
+                redacted_tok_err = _redact_secrets(tok_err)
+                logger.warning("[EmailService] Gmail OAuth token refresh failed (%s)", redacted_tok_err)
+                return False, f"Gmail OAuth token refresh failed ({redacted_tok_err})"
+
+            try:
+                tok_json = token_resp.json()
+                access_token = (tok_json.get("access_token") or "").strip() if isinstance(tok_json, dict) else ""
+            except Exception:
+                access_token = ""
+
+            if not access_token:
+                logger.warning("[EmailService] Gmail OAuth token response missing access_token")
+                return False, "Gmail OAuth token response missing access_token."
+
+            send_resp = await client.post(
+                GMAIL_SEND_URL,
+                json={"raw": raw_b64},
+                headers={
+                    "Authorization": f"Bearer {access_token}",
+                    "Content-Type": "application/json",
+                },
+            )
+    except httpx.TimeoutException as exc:
+        logger.warning("[EmailService] Gmail API request timed out for %s", to_email)
+        raise asyncio.TimeoutError("Gmail API request timed out.") from exc
+    except httpx.RequestError as exc:
+        logger.warning("[EmailService] Gmail API connection error for %s: %s", to_email, type(exc).__name__)
+        return False, f"Gmail API connection failed: {type(exc).__name__}"
+    except Exception as exc:
+        logger.warning("[EmailService] Unexpected Gmail API error for %s: %s", to_email, type(exc).__name__)
+        return False, f"Gmail API delivery failed: {type(exc).__name__}"
+
+    if 200 <= send_resp.status_code < 300:
+        logger.info("[EmailService] Successfully sent email to %s via Gmail HTTPS API", to_email)
+        return True, "Email accepted by Gmail API for delivery."
+
+    err_detail = f"HTTP {send_resp.status_code}"
+    try:
+        data = send_resp.json()
+        if isinstance(data, dict):
+            err_obj = data.get("error")
+            msg_val = err_obj.get("message") if isinstance(err_obj, dict) else data.get("message")
+            if msg_val:
+                err_detail = f"HTTP {send_resp.status_code}: {str(msg_val)[:200]}"
+    except Exception:
+        pass
+    redacted_detail = _redact_secrets(err_detail, extra_secrets=(access_token,))
+    logger.warning("[EmailService] Gmail API rejected email to %s (%s)", to_email, redacted_detail)
+    return False, f"Gmail API delivery failed ({redacted_detail})"
+
+
 async def send_attendance_otp_email(to_email: str, otp: str, expiry_minutes: int = 5) -> Tuple[bool, str]:
     """
     Dispatches a single-use attendance verification OTP to the worker's registered email.
@@ -286,6 +516,12 @@ async def send_attendance_otp_email(to_email: str, otp: str, expiry_minutes: int
     </html>
     """
     provider = resolve_email_provider()
+    if provider == "gmail_api":
+        # When Gmail API is selected, do not silently fall back to other providers on failure.
+        return await _send_gmail_api_async(to_email, subject, html_body, text_body)
+    if provider == "brevo":
+        # When Brevo is selected, do not silently fall back to SMTP/Resend on failure.
+        return await _send_brevo_async(to_email, subject, html_body, text_body)
     if provider == "resend":
         # When Resend is selected, do not silently fall back to SMTP on failure.
         return await _send_resend_async(to_email, subject, html_body, text_body)

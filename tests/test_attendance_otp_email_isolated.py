@@ -23,8 +23,13 @@ from app.core.config import settings
 from app.models.enums import UserRole, UserStatus
 from app.models.user import User
 from app.services.email_service import (
+    BREVO_API_URL,
+    GMAIL_SEND_URL,
+    GMAIL_TOKEN_URL,
     RESEND_API_URL,
     _connect_ipv4_first,
+    _send_brevo_async,
+    _send_gmail_api_async,
     _send_resend_async,
     _send_smtp_sync,
     resolve_email_provider,
@@ -517,6 +522,397 @@ class TestAttendanceOtpEmailLifecycle(unittest.TestCase):
         self.assertTrue(ok_good)
         self.assertTrue(otp_manager.validate_and_redeem(cid3, driver_id))
         self.assertFalse(otp_manager.validate_and_redeem(cid3, driver_id))
+
+    # --------------------------------------------------------------------------
+    # Brevo Transactional Email HTTPS API Integration
+    # --------------------------------------------------------------------------
+    def test_brevo_https_api_success_for_driver_and_worker(self):
+        """When BREVO_API_KEY and sender are set, OTP dispatches via Brevo HTTPS API and returns DISPATCHED_SMTP_BREVO."""
+        driver = User(
+            id=uuid.uuid4(),
+            email="prathamk@gmail.com",
+            password_hash="mock_hash",
+            role=UserRole.DRIVER.value,
+            status=UserStatus.ACTIVE.value,
+        )
+        fake_response = MagicMock()
+        fake_response.status_code = 201
+        fake_client = MagicMock()
+        fake_client.post = AsyncMock(return_value=fake_response)
+        fake_client_cm = MagicMock()
+        fake_client_cm.__aenter__ = AsyncMock(return_value=fake_client)
+        fake_client_cm.__aexit__ = AsyncMock(return_value=False)
+
+        with patch.object(settings, "APP_ENV", "production"), \
+             patch.object(settings, "APP_DEBUG", False), \
+             patch.object(settings, "EMAIL_PROVIDER", "auto"), \
+             patch.object(settings, "BREVO_API_KEY", "xkeysib-test-brevo-123"), \
+             patch.object(settings, "BREVO_FROM_EMAIL", "NammaClean <prathamnettanige@gmail.com>"), \
+             patch("app.services.email_service._send_smtp_sync") as mock_smtp, \
+             patch("app.services.email_service._send_resend_async") as mock_resend, \
+             patch("app.services.email_service.httpx.AsyncClient", return_value=fake_client_cm):
+            self.assertEqual(resolve_email_provider(), "brevo")
+            res = asyncio.run(request_attendance_otp(current_user=driver, db=None))
+
+        self.assertEqual(res.delivery_status, "DISPATCHED_SMTP_BREVO")
+        self.assertIsNone(res.dev_otp)
+        self.assertEqual(res.worker_email, driver.email)
+        mock_smtp.assert_not_called()
+        mock_resend.assert_not_called()
+        fake_client.post.assert_awaited_once()
+        call_args = fake_client.post.call_args
+        self.assertEqual(call_args.args[0], BREVO_API_URL)
+        self.assertEqual(call_args.kwargs["headers"]["api-key"], "xkeysib-test-brevo-123")
+        self.assertEqual(
+            call_args.kwargs["json"]["sender"],
+            {"name": "NammaClean", "email": "prathamnettanige@gmail.com"},
+        )
+        self.assertEqual(call_args.kwargs["json"]["to"], [{"email": "prathamk@gmail.com"}])
+        self.assertIn("Attendance Verification Code", call_args.kwargs["json"]["subject"])
+
+    def test_brevo_provider_error_does_not_fallback_and_returns_502(self):
+        """Brevo HTTP 4xx/5xx must NOT fall back to SMTP/Resend and must invalidate challenge + return 502."""
+        fake_response = MagicMock()
+        fake_response.status_code = 400
+        fake_response.json.return_value = {"message": "Sender not verified"}
+        fake_client = MagicMock()
+        fake_client.post = AsyncMock(return_value=fake_response)
+        fake_client_cm = MagicMock()
+        fake_client_cm.__aenter__ = AsyncMock(return_value=fake_client)
+        fake_client_cm.__aexit__ = AsyncMock(return_value=False)
+
+        with patch.object(settings, "APP_ENV", "production"), \
+             patch.object(settings, "APP_DEBUG", False), \
+             patch.object(settings, "EMAIL_PROVIDER", "brevo"), \
+             patch.object(settings, "BREVO_API_KEY", "xkeysib-test-brevo-123"), \
+             patch.object(settings, "BREVO_FROM_EMAIL", "prathamnettanige@gmail.com"), \
+             patch.object(settings, "SMTP_HOST", "smtp.gmail.com"), \
+             patch("app.services.email_service._send_smtp_sync") as mock_smtp, \
+             patch("app.services.email_service._send_resend_async") as mock_resend, \
+             patch("app.services.email_service.httpx.AsyncClient", return_value=fake_client_cm):
+            with self.assertRaises(HTTPException) as ctx:
+                asyncio.run(request_attendance_otp(current_user=self.worker, db=None))
+
+        self.assertEqual(ctx.exception.status_code, 502)
+        mock_smtp.assert_not_called()
+        mock_resend.assert_not_called()
+        self.assertEqual(len(otp_manager._challenges), 0)
+
+    def test_brevo_connection_failure_and_timeout_invalidate_challenge(self):
+        """Brevo ConnectError maps to 502 and ReadTimeout maps to 504, both invalidating challenge."""
+        fake_client_conn = MagicMock()
+        fake_client_conn.post = AsyncMock(side_effect=httpx.ConnectError("Connection failed"))
+        cm_conn = MagicMock()
+        cm_conn.__aenter__ = AsyncMock(return_value=fake_client_conn)
+        cm_conn.__aexit__ = AsyncMock(return_value=False)
+
+        with patch.object(settings, "APP_ENV", "production"), \
+             patch.object(settings, "APP_DEBUG", False), \
+             patch.object(settings, "EMAIL_PROVIDER", "brevo"), \
+             patch.object(settings, "BREVO_API_KEY", "xkeysib-test-brevo-123"), \
+             patch.object(settings, "BREVO_FROM_EMAIL", "prathamnettanige@gmail.com"), \
+             patch("app.services.email_service.httpx.AsyncClient", return_value=cm_conn):
+            with self.assertRaises(HTTPException) as ctx_conn:
+                asyncio.run(request_attendance_otp(current_user=self.worker, db=None))
+        self.assertEqual(ctx_conn.exception.status_code, 502)
+        self.assertEqual(len(otp_manager._challenges), 0)
+
+        otp_manager._last_requested_at.clear()
+        fake_client_to = MagicMock()
+        fake_client_to.post = AsyncMock(side_effect=httpx.ReadTimeout("Timed out"))
+        cm_to = MagicMock()
+        cm_to.__aenter__ = AsyncMock(return_value=fake_client_to)
+        cm_to.__aexit__ = AsyncMock(return_value=False)
+
+        with patch.object(settings, "APP_ENV", "production"), \
+             patch.object(settings, "APP_DEBUG", False), \
+             patch.object(settings, "EMAIL_PROVIDER", "brevo"), \
+             patch.object(settings, "BREVO_API_KEY", "xkeysib-test-brevo-123"), \
+             patch.object(settings, "BREVO_FROM_EMAIL", "prathamnettanige@gmail.com"), \
+             patch("app.services.email_service.httpx.AsyncClient", return_value=cm_to):
+            with self.assertRaises(HTTPException) as ctx_to:
+                asyncio.run(request_attendance_otp(current_user=self.worker, db=None))
+        self.assertEqual(ctx_to.exception.status_code, 504)
+        self.assertEqual(len(otp_manager._challenges), 0)
+
+    def test_brevo_missing_api_key_returns_503_and_error_redacts_key_and_otp(self):
+        """Explicit EMAIL_PROVIDER='brevo' without BREVO_API_KEY returns 503; errors redact API key and OTP."""
+        with patch.object(settings, "APP_ENV", "production"), \
+             patch.object(settings, "APP_DEBUG", False), \
+             patch.object(settings, "EMAIL_PROVIDER", "brevo"), \
+             patch.object(settings, "BREVO_API_KEY", None):
+            self.assertIsNone(resolve_email_provider())
+            with self.assertRaises(HTTPException) as ctx_503:
+                asyncio.run(request_attendance_otp(current_user=self.worker, db=None))
+            self.assertEqual(ctx_503.exception.status_code, 503)
+
+        otp_manager._last_requested_at.clear()
+        secret_key = "xkeysib-super-secret-999"
+        test_otp = "739104"
+        fake_response = MagicMock()
+        fake_response.status_code = 401
+        fake_response.json.return_value = {"message": f"Invalid key {secret_key}"}
+        fake_client = MagicMock()
+        fake_client.post = AsyncMock(return_value=fake_response)
+        cm = MagicMock()
+        cm.__aenter__ = AsyncMock(return_value=fake_client)
+        cm.__aexit__ = AsyncMock(return_value=False)
+
+        with patch.object(settings, "APP_ENV", "production"), \
+             patch.object(settings, "APP_DEBUG", False), \
+             patch.object(settings, "EMAIL_PROVIDER", "brevo"), \
+             patch.object(settings, "BREVO_API_KEY", secret_key), \
+             patch.object(settings, "BREVO_FROM_EMAIL", "prathamnettanige@gmail.com"), \
+             patch("app.services.email_service.httpx.AsyncClient", return_value=cm), \
+             patch.object(otp_manager, "request_otp", return_value=("ch-brevo-redact", 300, test_otp)), \
+             self.assertLogs("app.services.email_service", level="WARNING") as log_cm:
+            ok, detail = asyncio.run(_send_brevo_async("driver@example.com", f"Code {test_otp}", "<p>Hi</p>", "Hi"))
+            self.assertFalse(ok)
+            self.assertNotIn(secret_key, detail)
+            self.assertNotIn(test_otp, detail)
+            with self.assertRaises(HTTPException) as ctx_502:
+                asyncio.run(request_attendance_otp(current_user=self.worker, db=None))
+
+        self.assertEqual(ctx_502.exception.status_code, 502)
+        self.assertNotIn(secret_key, str(ctx_502.exception.detail))
+        self.assertNotIn(test_otp, str(ctx_502.exception.detail))
+        joined_logs = "\n".join(log_cm.output)
+        self.assertNotIn(secret_key, joined_logs)
+        self.assertNotIn(test_otp, joined_logs)
+
+    # --------------------------------------------------------------------------
+    # Gmail REST API HTTPS Integration (OAuth2 Refresh Token)
+    # --------------------------------------------------------------------------
+    def test_gmail_api_https_success_for_driver_and_worker(self):
+        """When GMAIL_* OAuth credentials and sender are set, OTP dispatches via Gmail API and returns DISPATCHED_SMTP_GMAIL_API."""
+        import base64
+
+        driver = User(
+            id=uuid.uuid4(),
+            email="prathamk@gmail.com",
+            password_hash="mock_hash",
+            role=UserRole.DRIVER.value,
+            status=UserStatus.ACTIVE.value,
+        )
+        token_resp = MagicMock()
+        token_resp.status_code = 200
+        token_resp.json.return_value = {"access_token": "ya29.test-access-token"}
+
+        send_resp = MagicMock()
+        send_resp.status_code = 200
+        send_resp.json.return_value = {"id": "msg_123"}
+
+        fake_client = MagicMock()
+        fake_client.post = AsyncMock(side_effect=[token_resp, send_resp])
+        cm = MagicMock()
+        cm.__aenter__ = AsyncMock(return_value=fake_client)
+        cm.__aexit__ = AsyncMock(return_value=False)
+
+        with patch.object(settings, "APP_ENV", "production"), \
+             patch.object(settings, "APP_DEBUG", False), \
+             patch.object(settings, "EMAIL_PROVIDER", "auto"), \
+             patch.object(settings, "GMAIL_CLIENT_ID", "client-id-123"), \
+             patch.object(settings, "GMAIL_CLIENT_SECRET", "client-secret-123"), \
+             patch.object(settings, "GMAIL_REFRESH_TOKEN", "refresh-token-123"), \
+             patch.object(settings, "GMAIL_FROM_EMAIL", "prathamnettanige@gmail.com"), \
+             patch("app.services.email_service._send_brevo_async") as mock_brevo, \
+             patch("app.services.email_service._send_smtp_sync") as mock_smtp, \
+             patch("app.services.email_service._send_resend_async") as mock_resend, \
+             patch("app.services.email_service.httpx.AsyncClient", return_value=cm):
+            self.assertEqual(resolve_email_provider(), "gmail_api")
+            res = asyncio.run(request_attendance_otp(current_user=driver, db=None))
+
+        self.assertEqual(res.delivery_status, "DISPATCHED_SMTP_GMAIL_API")
+        self.assertIsNone(res.dev_otp)
+        self.assertEqual(res.worker_email, "prathamk@gmail.com")
+        mock_brevo.assert_not_called()
+        mock_smtp.assert_not_called()
+        mock_resend.assert_not_called()
+        self.assertEqual(fake_client.post.await_count, 2)
+
+        token_call, send_call = fake_client.post.call_args_list
+        self.assertEqual(token_call.args[0], GMAIL_TOKEN_URL)
+        self.assertEqual(token_call.kwargs["data"]["grant_type"], "refresh_token")
+        self.assertEqual(send_call.args[0], GMAIL_SEND_URL)
+        self.assertEqual(send_call.kwargs["headers"]["Authorization"], "Bearer ya29.test-access-token")
+        import email as email_lib
+        from email.header import decode_header
+
+        raw_mime = base64.urlsafe_b64decode(send_call.kwargs["json"]["raw"].encode("ascii")).decode("utf-8")
+        self.assertIn("From: prathamnettanige@gmail.com", raw_mime)
+        self.assertIn("To: prathamk@gmail.com", raw_mime)
+        parsed_msg = email_lib.message_from_string(raw_mime)
+        decoded_subj = "".join(
+            part.decode(enc or "utf-8") if isinstance(part, bytes) else part
+            for part, enc in decode_header(parsed_msg["Subject"])
+        )
+        self.assertIn("Attendance Verification Code", decoded_subj)
+
+    def test_gmail_api_oauth_and_send_failures_invalidate_challenge_without_fallback(self):
+        """OAuth refresh rejection and Gmail send rejection both return 502, invalidate challenge, and never fall back."""
+        oauth_err_resp = MagicMock()
+        oauth_err_resp.status_code = 400
+        oauth_err_resp.json.return_value = {"error": "invalid_grant", "error_description": "Token has been expired or revoked."}
+        fake_client_1 = MagicMock()
+        fake_client_1.post = AsyncMock(return_value=oauth_err_resp)
+        cm_1 = MagicMock()
+        cm_1.__aenter__ = AsyncMock(return_value=fake_client_1)
+        cm_1.__aexit__ = AsyncMock(return_value=False)
+
+        with patch.object(settings, "APP_ENV", "production"), \
+             patch.object(settings, "APP_DEBUG", False), \
+             patch.object(settings, "EMAIL_PROVIDER", "gmail_api"), \
+             patch.object(settings, "GMAIL_CLIENT_ID", "cid"), \
+             patch.object(settings, "GMAIL_CLIENT_SECRET", "csec"), \
+             patch.object(settings, "GMAIL_REFRESH_TOKEN", "rtok"), \
+             patch.object(settings, "GMAIL_FROM_EMAIL", "prathamnettanige@gmail.com"), \
+             patch("app.services.email_service._send_brevo_async") as mock_brevo, \
+             patch("app.services.email_service._send_smtp_sync") as mock_smtp, \
+             patch("app.services.email_service.httpx.AsyncClient", return_value=cm_1):
+            with self.assertRaises(HTTPException) as ctx1:
+                asyncio.run(request_attendance_otp(current_user=self.worker, db=None))
+        self.assertEqual(ctx1.exception.status_code, 502)
+        self.assertEqual(len(otp_manager._challenges), 0)
+        mock_brevo.assert_not_called()
+        mock_smtp.assert_not_called()
+
+        otp_manager._last_requested_at.clear()
+        tok_ok = MagicMock()
+        tok_ok.status_code = 200
+        tok_ok.json.return_value = {"access_token": "ya29.temp"}
+        send_err = MagicMock()
+        send_err.status_code = 403
+        send_err.json.return_value = {"error": {"message": "Insufficient Permission"}}
+        fake_client_2 = MagicMock()
+        fake_client_2.post = AsyncMock(side_effect=[tok_ok, send_err])
+        cm_2 = MagicMock()
+        cm_2.__aenter__ = AsyncMock(return_value=fake_client_2)
+        cm_2.__aexit__ = AsyncMock(return_value=False)
+
+        with patch.object(settings, "APP_ENV", "production"), \
+             patch.object(settings, "APP_DEBUG", False), \
+             patch.object(settings, "EMAIL_PROVIDER", "gmail_api"), \
+             patch.object(settings, "GMAIL_CLIENT_ID", "cid"), \
+             patch.object(settings, "GMAIL_CLIENT_SECRET", "csec"), \
+             patch.object(settings, "GMAIL_REFRESH_TOKEN", "rtok"), \
+             patch.object(settings, "GMAIL_FROM_EMAIL", "prathamnettanige@gmail.com"), \
+             patch("app.services.email_service._send_smtp_sync") as mock_smtp2, \
+             patch("app.services.email_service.httpx.AsyncClient", return_value=cm_2):
+            with self.assertRaises(HTTPException) as ctx2:
+                asyncio.run(request_attendance_otp(current_user=self.worker, db=None))
+        self.assertEqual(ctx2.exception.status_code, 502)
+        self.assertEqual(len(otp_manager._challenges), 0)
+        mock_smtp2.assert_not_called()
+
+    def test_gmail_api_connection_failure_and_timeout_invalidate_challenge(self):
+        """Gmail API ConnectError maps to 502 and ReadTimeout maps to 504, both invalidating challenge."""
+        fake_client_conn = MagicMock()
+        fake_client_conn.post = AsyncMock(side_effect=httpx.ConnectError("Connection failed"))
+        cm_conn = MagicMock()
+        cm_conn.__aenter__ = AsyncMock(return_value=fake_client_conn)
+        cm_conn.__aexit__ = AsyncMock(return_value=False)
+
+        with patch.object(settings, "APP_ENV", "production"), \
+             patch.object(settings, "APP_DEBUG", False), \
+             patch.object(settings, "EMAIL_PROVIDER", "gmail_api"), \
+             patch.object(settings, "GMAIL_CLIENT_ID", "cid"), \
+             patch.object(settings, "GMAIL_CLIENT_SECRET", "csec"), \
+             patch.object(settings, "GMAIL_REFRESH_TOKEN", "rtok"), \
+             patch.object(settings, "GMAIL_FROM_EMAIL", "prathamnettanige@gmail.com"), \
+             patch("app.services.email_service.httpx.AsyncClient", return_value=cm_conn):
+            with self.assertRaises(HTTPException) as ctx_conn:
+                asyncio.run(request_attendance_otp(current_user=self.worker, db=None))
+        self.assertEqual(ctx_conn.exception.status_code, 502)
+        self.assertEqual(len(otp_manager._challenges), 0)
+
+        otp_manager._last_requested_at.clear()
+        fake_client_to = MagicMock()
+        fake_client_to.post = AsyncMock(side_effect=httpx.ReadTimeout("Timed out"))
+        cm_to = MagicMock()
+        cm_to.__aenter__ = AsyncMock(return_value=fake_client_to)
+        cm_to.__aexit__ = AsyncMock(return_value=False)
+
+        with patch.object(settings, "APP_ENV", "production"), \
+             patch.object(settings, "APP_DEBUG", False), \
+             patch.object(settings, "EMAIL_PROVIDER", "gmail_api"), \
+             patch.object(settings, "GMAIL_CLIENT_ID", "cid"), \
+             patch.object(settings, "GMAIL_CLIENT_SECRET", "csec"), \
+             patch.object(settings, "GMAIL_REFRESH_TOKEN", "rtok"), \
+             patch.object(settings, "GMAIL_FROM_EMAIL", "prathamnettanige@gmail.com"), \
+             patch("app.services.email_service.httpx.AsyncClient", return_value=cm_to):
+            with self.assertRaises(HTTPException) as ctx_to:
+                asyncio.run(request_attendance_otp(current_user=self.worker, db=None))
+        self.assertEqual(ctx_to.exception.status_code, 504)
+        self.assertEqual(len(otp_manager._challenges), 0)
+
+    def test_gmail_api_missing_config_returns_503_and_error_redacts_secrets_and_otp(self):
+        """Missing GMAIL_REFRESH_TOKEN with EMAIL_PROVIDER='gmail_api' returns 503; errors redact secret/token/OTP."""
+        with patch.object(settings, "APP_ENV", "production"), \
+             patch.object(settings, "APP_DEBUG", False), \
+             patch.object(settings, "EMAIL_PROVIDER", "gmail_api"), \
+             patch.object(settings, "GMAIL_CLIENT_ID", "cid"), \
+             patch.object(settings, "GMAIL_CLIENT_SECRET", "csec"), \
+             patch.object(settings, "GMAIL_REFRESH_TOKEN", None):
+            self.assertIsNone(resolve_email_provider())
+            with self.assertRaises(HTTPException) as ctx_503:
+                asyncio.run(request_attendance_otp(current_user=self.worker, db=None))
+            self.assertEqual(ctx_503.exception.status_code, 503)
+
+        otp_manager._last_requested_at.clear()
+        with patch.object(settings, "APP_ENV", "production"), \
+             patch.object(settings, "APP_DEBUG", False), \
+             patch.object(settings, "EMAIL_PROVIDER", "gmail_api"), \
+             patch.object(settings, "GMAIL_CLIENT_ID", "cid"), \
+             patch.object(settings, "GMAIL_CLIENT_SECRET", "csec"), \
+             patch.object(settings, "GMAIL_REFRESH_TOKEN", "rtok"), \
+             patch.object(settings, "GMAIL_FROM_EMAIL", None), \
+             patch.object(settings, "SMTP_USERNAME", None), \
+             patch.object(settings, "SMTP_FROM_EMAIL", "attendance@nammaclean.karnataka.gov.in"):
+            self.assertIsNone(resolve_email_provider())
+            with self.assertRaises(HTTPException) as ctx_sender_503:
+                asyncio.run(request_attendance_otp(current_user=self.worker, db=None))
+            self.assertEqual(ctx_sender_503.exception.status_code, 503)
+
+        otp_manager._last_requested_at.clear()
+        secret_csec = "GOCSPX-super-secret-999"
+        secret_rtok = "1//0g-refresh-secret-888"
+        secret_atok = "ya29.access-secret-777"
+        test_otp = "619428"
+
+        tok_ok = MagicMock()
+        tok_ok.status_code = 200
+        tok_ok.json.return_value = {"access_token": secret_atok}
+        send_err = MagicMock()
+        send_err.status_code = 500
+        send_err.json.return_value = {"error": {"message": f"Failed {secret_csec} {secret_rtok} {secret_atok}"}}
+        fake_client = MagicMock()
+        fake_client.post = AsyncMock(side_effect=[tok_ok, send_err, tok_ok, send_err])
+        cm = MagicMock()
+        cm.__aenter__ = AsyncMock(return_value=fake_client)
+        cm.__aexit__ = AsyncMock(return_value=False)
+
+        with patch.object(settings, "APP_ENV", "production"), \
+             patch.object(settings, "APP_DEBUG", False), \
+             patch.object(settings, "EMAIL_PROVIDER", "gmail_api"), \
+             patch.object(settings, "GMAIL_CLIENT_ID", "cid"), \
+             patch.object(settings, "GMAIL_CLIENT_SECRET", secret_csec), \
+             patch.object(settings, "GMAIL_REFRESH_TOKEN", secret_rtok), \
+             patch.object(settings, "GMAIL_FROM_EMAIL", "prathamnettanige@gmail.com"), \
+             patch("app.services.email_service.httpx.AsyncClient", return_value=cm), \
+             patch.object(otp_manager, "request_otp", return_value=("ch-gmail-redact", 300, test_otp)), \
+             self.assertLogs("app.services.email_service", level="WARNING") as log_cm:
+            ok, detail = asyncio.run(_send_gmail_api_async("driver@example.com", f"Code {test_otp}", "<p>Hi</p>", "Hi"))
+            self.assertFalse(ok)
+            for s in (secret_csec, secret_rtok, secret_atok, test_otp):
+                self.assertNotIn(s, detail)
+            with self.assertRaises(HTTPException) as ctx_502:
+                asyncio.run(request_attendance_otp(current_user=self.worker, db=None))
+
+        self.assertEqual(ctx_502.exception.status_code, 502)
+        joined_logs = "\n".join(log_cm.output)
+        for s in (secret_csec, secret_rtok, secret_atok, test_otp):
+            self.assertNotIn(s, str(ctx_502.exception.detail))
+            self.assertNotIn(s, joined_logs)
 
 
 if __name__ == "__main__":
