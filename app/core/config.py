@@ -74,7 +74,13 @@ class Settings(BaseSettings):
     SMTP_TLS: bool = True
     RESEND_API_KEY: Optional[str] = None
     RESEND_FROM_EMAIL: Optional[str] = None
-    EMAIL_PROVIDER: Literal["auto", "smtp", "resend"] = "auto"
+    BREVO_API_KEY: Optional[str] = None
+    BREVO_FROM_EMAIL: Optional[str] = None
+    GMAIL_CLIENT_ID: Optional[str] = None
+    GMAIL_CLIENT_SECRET: Optional[str] = None
+    GMAIL_REFRESH_TOKEN: Optional[str] = None
+    GMAIL_FROM_EMAIL: Optional[str] = None
+    EMAIL_PROVIDER: Literal["auto", "smtp", "resend", "brevo", "gmail_api"] = "auto"
 
     # Evidence Storage Configuration (Local filesystem storage for development)
     EVIDENCE_STORAGE_PATH: str = "data/uploads/evidence"

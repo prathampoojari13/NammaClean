@@ -680,7 +680,7 @@ async def request_attendance_otp(
 
         if not is_dev_mode and email_provider is None:
             otp_manager.invalidate_challenge(challenge_id, current_user.id)
-            logger.error("No email provider configured (EMAIL_PROVIDER / SMTP_HOST / RESEND_API_KEY) in non-development environment (%s).", app_env_lower or "unknown")
+            logger.error("No email provider configured (EMAIL_PROVIDER / GMAIL_CLIENT_ID / BREVO_API_KEY / SMTP_HOST / RESEND_API_KEY) in non-development environment (%s).", app_env_lower or "unknown")
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="Email verification service is not configured. Please contact your supervisor.",
@@ -696,9 +696,14 @@ async def request_attendance_otp(
                     timeout=10.0,
                 )
                 if smtp_success:
-                    delivery_status = (
-                        "DISPATCHED_SMTP_RESEND" if email_provider == "resend" else f"DISPATCHED_SMTP_{smtp_host}"
-                    )
+                    if email_provider == "gmail_api":
+                        delivery_status = "DISPATCHED_SMTP_GMAIL_API"
+                    elif email_provider == "brevo":
+                        delivery_status = "DISPATCHED_SMTP_BREVO"
+                    elif email_provider == "resend":
+                        delivery_status = "DISPATCHED_SMTP_RESEND"
+                    else:
+                        delivery_status = f"DISPATCHED_SMTP_{smtp_host}"
                 else:
                     otp_manager.invalidate_challenge(challenge_id, current_user.id)
                     logger.warning(
@@ -706,7 +711,11 @@ async def request_attendance_otp(
                         current_user.id,
                         delivery_detail,
                     )
-                    delivery_status = "EMAIL_DELIVERY_FAILED" if email_provider == "resend" else "SMTP_FAILED"
+                    delivery_status = (
+                        "EMAIL_DELIVERY_FAILED"
+                        if email_provider in ("gmail_api", "brevo", "resend")
+                        else "SMTP_FAILED"
+                    )
                     raise HTTPException(
                         status_code=status.HTTP_502_BAD_GATEWAY,
                         detail="Unable to deliver verification code via email server. Please notify your supervisor or try again.",
