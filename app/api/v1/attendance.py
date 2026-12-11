@@ -673,18 +673,19 @@ async def request_attendance_otp(
         ) and app_env_lower not in ("production", "staging", "prod")
 
         dev_otp_val = raw_otp if is_dev_mode else None
+        resend_api_key = (getattr(settings, "RESEND_API_KEY", None) or "").strip()
         smtp_host = (getattr(settings, "SMTP_HOST", None) or "").strip()
 
-        if not is_dev_mode and not smtp_host:
+        if not is_dev_mode and not resend_api_key and not smtp_host:
             otp_manager.invalidate_challenge(challenge_id, current_user.id)
-            logger.error("SMTP_HOST is not configured in non-development environment (%s).", app_env_lower or "unknown")
+            logger.error("No email provider configured (RESEND_API_KEY / SMTP_HOST) in non-development environment (%s).", app_env_lower or "unknown")
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="Email verification service is not configured. Please contact your supervisor.",
             )
 
         delivery_status = "LOCAL_DEV_SIMULATED"
-        if smtp_host:
+        if resend_api_key or smtp_host:
             from app.services.email_service import send_attendance_otp_email
             try:
                 import asyncio
@@ -694,15 +695,17 @@ async def request_attendance_otp(
                     timeout=10.0,
                 )
                 if smtp_success:
-                    delivery_status = f"DISPATCHED_SMTP_{smtp_host}"
+                    delivery_status = (
+                        "DISPATCHED_SMTP_RESEND" if resend_api_key else f"DISPATCHED_SMTP_{smtp_host}"
+                    )
                 else:
                     otp_manager.invalidate_challenge(challenge_id, current_user.id)
                     logger.warning(
-                        "SMTP dispatch failed for worker %s: %s",
+                        "Email dispatch failed for user %s: %s",
                         current_user.id,
                         delivery_detail,
                     )
-                    delivery_status = "SMTP_FAILED"
+                    delivery_status = "EMAIL_DELIVERY_FAILED" if resend_api_key else "SMTP_FAILED"
                     raise HTTPException(
                         status_code=status.HTTP_502_BAD_GATEWAY,
                         detail="Unable to deliver verification code via email server. Please notify your supervisor or try again.",

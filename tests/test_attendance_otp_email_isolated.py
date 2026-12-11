@@ -15,13 +15,20 @@ import uuid
 # Ensure workspace root is in python path
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from unittest.mock import patch, MagicMock
+from unittest.mock import AsyncMock, patch, MagicMock
+import httpx
 from fastapi import HTTPException
 
 from app.core.config import settings
 from app.models.enums import UserRole, UserStatus
 from app.models.user import User
-from app.services.email_service import _send_smtp_sync, _connect_ipv4_first
+from app.services.email_service import (
+    RESEND_API_URL,
+    _connect_ipv4_first,
+    _send_resend_async,
+    _send_smtp_sync,
+    send_attendance_otp_email,
+)
 from app.api.v1.attendance import request_attendance_otp
 from app.services.otp_service import otp_manager
 
@@ -223,6 +230,190 @@ class TestAttendanceOtpEmailLifecycle(unittest.TestCase):
             self.assertIs(sock, mock_sock)
             mock_sock.settimeout.assert_called_once_with(8.0)
             mock_sock.connect.assert_called_once_with(("142.250.4.108", 587))
+
+    # --------------------------------------------------------------------------
+    # Resend HTTPS API Integration & Provider Selection
+    # --------------------------------------------------------------------------
+    def test_resend_https_api_success_for_driver_and_worker(self):
+        """When RESEND_API_KEY is set, OTP dispatches via Resend HTTPS API using configured sender."""
+        driver = User(
+            id=uuid.uuid4(),
+            email="driver.test@bbmp.gov.in",
+            password_hash="mock_hash",
+            role=UserRole.DRIVER.value,
+            status=UserStatus.ACTIVE.value,
+        )
+        fake_response = MagicMock()
+        fake_response.status_code = 200
+        fake_client = MagicMock()
+        fake_client.post = AsyncMock(return_value=fake_response)
+        fake_client_cm = MagicMock()
+        fake_client_cm.__aenter__ = AsyncMock(return_value=fake_client)
+        fake_client_cm.__aexit__ = AsyncMock(return_value=False)
+
+        with patch.object(settings, "APP_ENV", "production"), \
+             patch.object(settings, "APP_DEBUG", False), \
+             patch.object(settings, "RESEND_API_KEY", "re_test_key_123"), \
+             patch.object(settings, "RESEND_FROM_EMAIL", "NammaClean <noreply@nammaclean.test>"), \
+             patch("app.services.email_service.httpx.AsyncClient", return_value=fake_client_cm):
+            res = asyncio.run(request_attendance_otp(current_user=driver, db=None))
+
+        self.assertEqual(res.delivery_status, "DISPATCHED_SMTP_RESEND")
+        self.assertIsNone(res.dev_otp)
+        self.assertEqual(res.worker_email, driver.email)
+        fake_client.post.assert_awaited_once()
+        call_args = fake_client.post.call_args
+        self.assertEqual(call_args.args[0], RESEND_API_URL)
+        self.assertEqual(call_args.kwargs["json"]["from"], "NammaClean <noreply@nammaclean.test>")
+        self.assertEqual(call_args.kwargs["json"]["to"], [driver.email])
+        self.assertEqual(call_args.kwargs["headers"]["Authorization"], "Bearer re_test_key_123")
+
+    def test_resend_provider_error_does_not_fallback_to_smtp_and_returns_502(self):
+        """Resend HTTP 4xx/5xx must NOT fall back to SMTP and must invalidate challenge + return 502."""
+        fake_response = MagicMock()
+        fake_response.status_code = 403
+        fake_response.json.return_value = {"message": "Domain not verified"}
+        fake_client = MagicMock()
+        fake_client.post = AsyncMock(return_value=fake_response)
+        fake_client_cm = MagicMock()
+        fake_client_cm.__aenter__ = AsyncMock(return_value=fake_client)
+        fake_client_cm.__aexit__ = AsyncMock(return_value=False)
+
+        with patch.object(settings, "APP_ENV", "production"), \
+             patch.object(settings, "APP_DEBUG", False), \
+             patch.object(settings, "RESEND_API_KEY", "re_test_key_123"), \
+             patch.object(settings, "SMTP_HOST", "smtp.fallback-should-not-run.test"), \
+             patch("app.services.email_service._send_smtp_sync") as mock_smtp, \
+             patch("app.services.email_service.httpx.AsyncClient", return_value=fake_client_cm):
+            with self.assertRaises(HTTPException) as ctx:
+                asyncio.run(request_attendance_otp(current_user=self.worker, db=None))
+
+        self.assertEqual(ctx.exception.status_code, 502)
+        mock_smtp.assert_not_called()
+        self.assertEqual(len(otp_manager._challenges), 0)
+
+    def test_resend_connection_failure_returns_502_without_smtp_fallback(self):
+        """Resend httpx.ConnectError returns 502, invalidates challenge, and never falls back to SMTP."""
+        fake_client = MagicMock()
+        fake_client.post = AsyncMock(side_effect=httpx.ConnectError("Connection failed"))
+        fake_client_cm = MagicMock()
+        fake_client_cm.__aenter__ = AsyncMock(return_value=fake_client)
+        fake_client_cm.__aexit__ = AsyncMock(return_value=False)
+
+        with patch.object(settings, "APP_ENV", "production"), \
+             patch.object(settings, "APP_DEBUG", False), \
+             patch.object(settings, "RESEND_API_KEY", "re_test_key_123"), \
+             patch.object(settings, "SMTP_HOST", "smtp.fallback-should-not-run.test"), \
+             patch("app.services.email_service._send_smtp_sync") as mock_smtp, \
+             patch("app.services.email_service.httpx.AsyncClient", return_value=fake_client_cm):
+            with self.assertRaises(HTTPException) as ctx:
+                asyncio.run(request_attendance_otp(current_user=self.worker, db=None))
+
+        self.assertEqual(ctx.exception.status_code, 502)
+        mock_smtp.assert_not_called()
+        self.assertEqual(len(otp_manager._challenges), 0)
+
+    def test_resend_timeout_raises_504_and_invalidates_challenge(self):
+        """Resend httpx.ReadTimeout maps to HTTP 504 and invalidates the OTP challenge."""
+        fake_client = MagicMock()
+        fake_client.post = AsyncMock(side_effect=httpx.ReadTimeout("Timed out"))
+        fake_client_cm = MagicMock()
+        fake_client_cm.__aenter__ = AsyncMock(return_value=fake_client)
+        fake_client_cm.__aexit__ = AsyncMock(return_value=False)
+
+        with patch.object(settings, "APP_ENV", "production"), \
+             patch.object(settings, "APP_DEBUG", False), \
+             patch.object(settings, "RESEND_API_KEY", "re_test_key_123"), \
+             patch("app.services.email_service.httpx.AsyncClient", return_value=fake_client_cm):
+            with self.assertRaises(HTTPException) as ctx:
+                asyncio.run(request_attendance_otp(current_user=self.worker, db=None))
+
+        self.assertEqual(ctx.exception.status_code, 504)
+        self.assertIn("timed out", ctx.exception.detail)
+        self.assertEqual(len(otp_manager._challenges), 0)
+
+    def test_provider_selection_uses_smtp_when_resend_unset(self):
+        """When RESEND_API_KEY is unset and SMTP_HOST is set, send_attendance_otp_email uses SMTP."""
+        with patch.object(settings, "RESEND_API_KEY", None), \
+             patch.object(settings, "SMTP_HOST", "smtp.example.com"), \
+             patch("app.services.email_service._send_smtp_sync", return_value=(True, "SMTP OK")) as mock_smtp, \
+             patch("app.services.email_service._send_resend_async") as mock_resend:
+            ok, detail = asyncio.run(send_attendance_otp_email("worker@example.com", "123456"))
+
+        self.assertTrue(ok)
+        self.assertEqual(detail, "SMTP OK")
+        mock_smtp.assert_called_once()
+        mock_resend.assert_not_called()
+
+    def test_resend_missing_sender_fails_without_assuming_unverified_default(self):
+        """If both RESEND_FROM_EMAIL and SMTP_FROM_EMAIL are empty, _send_resend_async fails safely."""
+        with patch.object(settings, "RESEND_API_KEY", "re_test_key_123"), \
+             patch.object(settings, "RESEND_FROM_EMAIL", None), \
+             patch.object(settings, "SMTP_FROM_EMAIL", ""):
+            ok, detail = asyncio.run(_send_resend_async("worker@example.com", "Subj", "<p>Hi</p>", "Hi"))
+
+        self.assertFalse(ok)
+        self.assertIn("Sender email address is not configured", detail)
+
+    def test_resend_error_redacts_api_key_and_otp_from_response_and_logs(self):
+        """API key and OTP must never appear in returned errors, HTTPException details, or logs."""
+        secret_key = "re_super_secret_key_999"
+        test_otp = "847291"
+
+        fake_client = MagicMock()
+        fake_client.post = AsyncMock(
+            side_effect=httpx.ConnectError(f"Connection failed using {secret_key}")
+        )
+        fake_client_cm = MagicMock()
+        fake_client_cm.__aenter__ = AsyncMock(return_value=fake_client)
+        fake_client_cm.__aexit__ = AsyncMock(return_value=False)
+
+        with patch.object(settings, "APP_ENV", "production"), \
+             patch.object(settings, "APP_DEBUG", False), \
+             patch.object(settings, "RESEND_API_KEY", secret_key), \
+             patch.object(settings, "RESEND_FROM_EMAIL", "NammaClean <noreply@nammaclean.test>"), \
+             patch("app.services.email_service.httpx.AsyncClient", return_value=fake_client_cm), \
+             patch.object(otp_manager, "request_otp", return_value=("ch-redact-1", 300, test_otp)), \
+             self.assertLogs("app.services.email_service", level="WARNING") as log_cm:
+            with self.assertRaises(HTTPException) as ctx:
+                asyncio.run(request_attendance_otp(current_user=self.worker, db=None))
+
+        self.assertEqual(ctx.exception.status_code, 502)
+        self.assertNotIn(secret_key, str(ctx.exception.detail))
+        self.assertNotIn(test_otp, str(ctx.exception.detail))
+        joined_logs = "\n".join(log_cm.output)
+        self.assertNotIn(secret_key, joined_logs)
+        self.assertNotIn(test_otp, joined_logs)
+
+    def test_resend_non_json_error_body_returns_502_cleanly(self):
+        """Non-JSON Resend error body (e.g. HTML 502 gateway page) degrades cleanly to HTTP 502."""
+        fake_response = MagicMock()
+        fake_response.status_code = 502
+        fake_response.json.side_effect = ValueError("No JSON object could be decoded")
+        fake_client = MagicMock()
+        fake_client.post = AsyncMock(return_value=fake_response)
+        fake_client_cm = MagicMock()
+        fake_client_cm.__aenter__ = AsyncMock(return_value=fake_client)
+        fake_client_cm.__aexit__ = AsyncMock(return_value=False)
+
+        with patch.object(settings, "RESEND_API_KEY", "re_test_key_123"), \
+             patch.object(settings, "RESEND_FROM_EMAIL", "NammaClean <noreply@nammaclean.test>"), \
+             patch("app.services.email_service.httpx.AsyncClient", return_value=fake_client_cm):
+            ok, detail = asyncio.run(_send_resend_async("worker@example.com", "Subj", "<p>Hi</p>", "Hi"))
+
+        self.assertFalse(ok)
+        self.assertEqual(detail, "Resend delivery failed (HTTP 502)")
+
+        with patch.object(settings, "APP_ENV", "production"), \
+             patch.object(settings, "APP_DEBUG", False), \
+             patch.object(settings, "RESEND_API_KEY", "re_test_key_123"), \
+             patch.object(settings, "RESEND_FROM_EMAIL", "NammaClean <noreply@nammaclean.test>"), \
+             patch("app.services.email_service.httpx.AsyncClient", return_value=fake_client_cm):
+            with self.assertRaises(HTTPException) as ctx:
+                asyncio.run(request_attendance_otp(current_user=self.worker, db=None))
+
+        self.assertEqual(ctx.exception.status_code, 502)
+        self.assertEqual(len(otp_manager._challenges), 0)
 
 
 if __name__ == "__main__":

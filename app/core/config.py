@@ -72,6 +72,8 @@ class Settings(BaseSettings):
     SMTP_PASSWORD: Optional[str] = None
     SMTP_FROM_EMAIL: str = "attendance@nammaclean.karnataka.gov.in"
     SMTP_TLS: bool = True
+    RESEND_API_KEY: Optional[str] = None
+    RESEND_FROM_EMAIL: Optional[str] = None
 
     # Evidence Storage Configuration (Local filesystem storage for development)
     EVIDENCE_STORAGE_PATH: str = "data/uploads/evidence"

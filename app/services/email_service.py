@@ -12,9 +12,13 @@ from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from typing import Tuple, Optional, Dict, Any
 
+import httpx
+
 from app.core.config import settings
 
 logger = logging.getLogger(__name__)
+
+RESEND_API_URL = "https://api.resend.com/emails"
 
 
 def _connect_ipv4_first(host: str, port: int, timeout: float) -> socket.socket:
@@ -141,6 +145,72 @@ def _send_smtp_sync(to_email: str, subject: str, html_body: str, text_body: str)
                     pass
 
 
+def _resolve_resend_sender() -> Optional[str]:
+    """Returns the configured sender address for Resend without assuming an unverified default."""
+    resend_from = (getattr(settings, "RESEND_FROM_EMAIL", None) or "").strip()
+    if resend_from:
+        return resend_from
+    smtp_from = (getattr(settings, "SMTP_FROM_EMAIL", None) or "").strip()
+    return smtp_from or None
+
+
+async def _send_resend_async(
+    to_email: str,
+    subject: str,
+    html_body: str,
+    text_body: str,
+) -> Tuple[bool, str]:
+    """
+    Dispatches email via Resend HTTPS API (port 443) for environments where outbound SMTP is blocked.
+    """
+    api_key = (getattr(settings, "RESEND_API_KEY", None) or "").strip()
+    if not api_key:
+        return False, "RESEND_API_KEY is not configured."
+
+    sender_email = _resolve_resend_sender()
+    if not sender_email:
+        return False, "Sender email address is not configured for Resend."
+
+    payload = {
+        "from": sender_email,
+        "to": [to_email],
+        "subject": subject,
+        "html": html_body,
+        "text": text_body,
+    }
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
+
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(8.0, connect=5.0)) as client:
+            response = await client.post(RESEND_API_URL, json=payload, headers=headers)
+    except httpx.TimeoutException as exc:
+        logger.warning("[EmailService] Resend API request timed out for %s", to_email)
+        raise asyncio.TimeoutError("Resend API request timed out.") from exc
+    except httpx.RequestError as exc:
+        logger.warning("[EmailService] Resend connection error for %s: %s", to_email, type(exc).__name__)
+        return False, f"Resend connection failed: {type(exc).__name__}"
+    except Exception as exc:
+        logger.warning("[EmailService] Unexpected Resend error for %s: %s", to_email, type(exc).__name__)
+        return False, f"Resend delivery failed: {type(exc).__name__}"
+
+    if 200 <= response.status_code < 300:
+        logger.info("[EmailService] Successfully sent email to %s via Resend HTTPS API", to_email)
+        return True, "Email accepted by Resend API for delivery."
+
+    err_detail = f"HTTP {response.status_code}"
+    try:
+        data = response.json()
+        if isinstance(data, dict) and data.get("message"):
+            err_detail = f"HTTP {response.status_code}: {str(data['message'])[:200]}"
+    except Exception:
+        pass
+    logger.warning("[EmailService] Resend API rejected email to %s (%s)", to_email, err_detail)
+    return False, f"Resend delivery failed ({err_detail})"
+
+
 async def send_attendance_otp_email(to_email: str, otp: str, expiry_minutes: int = 5) -> Tuple[bool, str]:
     """
     Dispatches a single-use attendance verification OTP to the worker's registered email.
@@ -180,4 +250,9 @@ async def send_attendance_otp_email(to_email: str, otp: str, expiry_minutes: int
     </body>
     </html>
     """
+    resend_api_key = (getattr(settings, "RESEND_API_KEY", None) or "").strip()
+    if resend_api_key:
+        # When Resend is configured, do not silently fall back to SMTP on failure.
+        return await _send_resend_async(to_email, subject, html_body, text_body)
+
     return await asyncio.to_thread(_send_smtp_sync, to_email, subject, html_body, text_body)
