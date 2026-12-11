@@ -81,6 +81,16 @@ def check_smtp_connectivity(timeout_seconds: float = 5.0) -> Dict[str, Any]:
         return {"configured": True, "reachable": False, "port": settings.SMTP_PORT, "error": type(exc).__name__}
 
 
+def _redact_secrets(text: str) -> str:
+    """Scrubs configured SMTP and Resend credentials from error strings before logging or returning."""
+    redacted = text or ""
+    for secret_attr in ("SMTP_PASSWORD", "RESEND_API_KEY"):
+        secret_val = (getattr(settings, secret_attr, None) or "").strip()
+        if secret_val:
+            redacted = redacted.replace(secret_val, "[REDACTED]")
+    return redacted
+
+
 def _send_smtp_sync(to_email: str, subject: str, html_body: str, text_body: str) -> Tuple[bool, str]:
     """
     Synchronous SMTP dispatch. Run in a background thread via asyncio.to_thread.
@@ -131,7 +141,7 @@ def _send_smtp_sync(to_email: str, subject: str, html_body: str, text_body: str)
         return True, "Email accepted by SMTP server for delivery."
     except Exception as exc:
         # Never log or expose raw credential objects
-        err_msg = str(exc)
+        err_msg = _redact_secrets(str(exc))
         logger.warning("[EmailService] Failed to deliver email to %s: %s", to_email, err_msg)
         return False, f"SMTP delivery failed: {err_msg}"
     finally:
@@ -152,6 +162,31 @@ def _resolve_resend_sender() -> Optional[str]:
         return resend_from
     smtp_from = (getattr(settings, "SMTP_FROM_EMAIL", None) or "").strip()
     return smtp_from or None
+
+
+def resolve_email_provider() -> Optional[str]:
+    """
+    Determines which configured email provider ('smtp' or 'resend') to use without silent fallback.
+    In 'auto' mode, prefers configured SMTP when Resend is unconfigured or uses the sandbox '@resend.dev' sender.
+    """
+    mode = (getattr(settings, "EMAIL_PROVIDER", "auto") or "auto").strip().lower()
+    smtp_host = (getattr(settings, "SMTP_HOST", None) or "").strip()
+    resend_key = (getattr(settings, "RESEND_API_KEY", None) or "").strip()
+
+    if mode == "smtp":
+        return "smtp" if smtp_host else None
+    if mode == "resend":
+        return "resend" if resend_key else None
+
+    resend_sender = (_resolve_resend_sender() or "").lower()
+    is_sandbox_sender = resend_sender.endswith("@resend.dev") or "@resend.dev>" in resend_sender
+    if smtp_host and (not resend_key or is_sandbox_sender):
+        return "smtp"
+    if resend_key:
+        return "resend"
+    if smtp_host:
+        return "smtp"
+    return None
 
 
 async def _send_resend_async(
@@ -207,8 +242,8 @@ async def _send_resend_async(
             err_detail = f"HTTP {response.status_code}: {str(data['message'])[:200]}"
     except Exception:
         pass
-    logger.warning("[EmailService] Resend API rejected email to %s (%s)", to_email, err_detail)
-    return False, f"Resend delivery failed ({err_detail})"
+    logger.warning("[EmailService] Resend API rejected email to %s (%s)", to_email, _redact_secrets(err_detail))
+    return False, f"Resend delivery failed ({_redact_secrets(err_detail)})"
 
 
 async def send_attendance_otp_email(to_email: str, otp: str, expiry_minutes: int = 5) -> Tuple[bool, str]:
@@ -250,9 +285,9 @@ async def send_attendance_otp_email(to_email: str, otp: str, expiry_minutes: int
     </body>
     </html>
     """
-    resend_api_key = (getattr(settings, "RESEND_API_KEY", None) or "").strip()
-    if resend_api_key:
-        # When Resend is configured, do not silently fall back to SMTP on failure.
+    provider = resolve_email_provider()
+    if provider == "resend":
+        # When Resend is selected, do not silently fall back to SMTP on failure.
         return await _send_resend_async(to_email, subject, html_body, text_body)
 
     return await asyncio.to_thread(_send_smtp_sync, to_email, subject, html_body, text_body)

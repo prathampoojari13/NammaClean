@@ -74,6 +74,7 @@ class Settings(BaseSettings):
     SMTP_TLS: bool = True
     RESEND_API_KEY: Optional[str] = None
     RESEND_FROM_EMAIL: Optional[str] = None
+    EMAIL_PROVIDER: Literal["auto", "smtp", "resend"] = "auto"
 
     # Evidence Storage Configuration (Local filesystem storage for development)
     EVIDENCE_STORAGE_PATH: str = "data/uploads/evidence"

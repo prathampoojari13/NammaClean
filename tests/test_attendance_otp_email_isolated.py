@@ -27,6 +27,7 @@ from app.services.email_service import (
     _connect_ipv4_first,
     _send_resend_async,
     _send_smtp_sync,
+    resolve_email_provider,
     send_attendance_otp_email,
 )
 from app.api.v1.attendance import request_attendance_otp
@@ -414,6 +415,108 @@ class TestAttendanceOtpEmailLifecycle(unittest.TestCase):
 
         self.assertEqual(ctx.exception.status_code, 502)
         self.assertEqual(len(otp_manager._challenges), 0)
+
+    def test_auto_provider_prefers_smtp_when_resend_uses_onboarding_sandbox_sender(self):
+        """In auto mode, when both SMTP_HOST and onboarding@resend.dev Resend are set, SMTP is selected without duplicate send."""
+        driver = User(
+            id=uuid.uuid4(),
+            email="prathamk@gmail.com",
+            password_hash="mock_hash",
+            role=UserRole.DRIVER.value,
+            status=UserStatus.ACTIVE.value,
+        )
+        with patch.object(settings, "APP_ENV", "production"), \
+             patch.object(settings, "APP_DEBUG", False), \
+             patch.object(settings, "EMAIL_PROVIDER", "auto"), \
+             patch.object(settings, "SMTP_HOST", "smtp.gmail.com"), \
+             patch.object(settings, "RESEND_API_KEY", "re_test_key_123"), \
+             patch.object(settings, "RESEND_FROM_EMAIL", "onboarding@resend.dev"), \
+             patch("app.services.email_service._send_smtp_sync", return_value=(True, "Email accepted")) as mock_smtp, \
+             patch("app.services.email_service._send_resend_async") as mock_resend:
+            self.assertEqual(resolve_email_provider(), "smtp")
+            res = asyncio.run(request_attendance_otp(current_user=driver, db=None))
+
+        self.assertEqual(res.delivery_status, "DISPATCHED_SMTP_smtp.gmail.com")
+        self.assertIsNone(res.dev_otp)
+        mock_smtp.assert_called_once()
+        mock_resend.assert_not_called()
+
+    def test_explicit_email_provider_smtp_or_resend_honored_without_fallback(self):
+        """Explicit EMAIL_PROVIDER='smtp' uses SMTP even with custom Resend sender and returns 503 if SMTP_HOST missing."""
+        with patch.object(settings, "EMAIL_PROVIDER", "smtp"), \
+             patch.object(settings, "SMTP_HOST", "smtp.gmail.com"), \
+             patch.object(settings, "RESEND_API_KEY", "re_test_key_123"), \
+             patch.object(settings, "RESEND_FROM_EMAIL", "NammaClean <noreply@nammaclean.test>"):
+            self.assertEqual(resolve_email_provider(), "smtp")
+
+        with patch.object(settings, "APP_ENV", "production"), \
+             patch.object(settings, "APP_DEBUG", False), \
+             patch.object(settings, "EMAIL_PROVIDER", "smtp"), \
+             patch.object(settings, "SMTP_HOST", None), \
+             patch.object(settings, "RESEND_API_KEY", "re_test_key_123"):
+            self.assertIsNone(resolve_email_provider())
+            with self.assertRaises(HTTPException) as ctx:
+                asyncio.run(request_attendance_otp(current_user=self.worker, db=None))
+            self.assertEqual(ctx.exception.status_code, 503)
+
+    def test_smtp_error_redacts_password_from_return_and_logs(self):
+        """_send_smtp_sync must redact SMTP_PASSWORD if an exception message echoes it."""
+        secret_pw = "super_secret_app_password_999"
+        with patch.object(settings, "SMTP_HOST", "smtp.gmail.com"), \
+             patch.object(settings, "SMTP_PORT", 587), \
+             patch.object(settings, "SMTP_TLS", True), \
+             patch.object(settings, "SMTP_USERNAME", "sender@gmail.com"), \
+             patch.object(settings, "SMTP_PASSWORD", secret_pw), \
+             patch("app.services.email_service._IPv4SMTP", side_effect=RuntimeError(f"Auth failed with {secret_pw}")), \
+             self.assertLogs("app.services.email_service", level="WARNING") as log_cm:
+            ok, detail = _send_smtp_sync("driver@example.com", "Subj", "<p>Hi</p>", "Hi")
+
+        self.assertFalse(ok)
+        self.assertNotIn(secret_pw, detail)
+        self.assertIn("[REDACTED]", detail)
+        self.assertNotIn(secret_pw, "\n".join(log_cm.output))
+
+    def test_otp_manager_expiry_attempt_limit_cooldown_ownership_and_single_use(self):
+        """Verify OTP expiry, 3-attempt lockout, 30s cooldown, user ownership isolation, and single-use redemption."""
+        from datetime import datetime, timedelta, timezone
+
+        driver_id = uuid.uuid4()
+        other_user_id = uuid.uuid4()
+        challenge_id, _, raw_otp = otp_manager.request_otp(driver_id, "driver@bbmp.gov.in")
+
+        # Cooldown enforced on immediate re-request
+        with self.assertRaises(ValueError):
+            otp_manager.request_otp(driver_id, "driver@bbmp.gov.in")
+
+        # Another user (e.g. citizen or another driver) cannot verify or redeem this challenge
+        ok_other, msg_other, _ = otp_manager.verify_otp_detailed(challenge_id, other_user_id, raw_otp)
+        self.assertFalse(ok_other)
+        self.assertIn("another worker", msg_other)
+        self.assertFalse(otp_manager.validate_and_redeem(challenge_id, other_user_id))
+
+        # 3 wrong attempts lock out further verification even with the correct OTP
+        for _ in range(3):
+            ok_bad, _, _ = otp_manager.verify_otp_detailed(challenge_id, driver_id, "000000")
+            self.assertFalse(ok_bad)
+        ok_after_lock, msg_lock, _ = otp_manager.verify_otp_detailed(challenge_id, driver_id, raw_otp)
+        self.assertFalse(ok_after_lock)
+        self.assertIn("Maximum verification attempts exceeded", msg_lock)
+
+        # Fresh challenge: expired OTP is rejected
+        otp_manager._last_requested_at.clear()
+        cid2, _, otp2 = otp_manager.request_otp(driver_id, "driver@bbmp.gov.in")
+        otp_manager._challenges[cid2].expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+        ok_exp, msg_exp, _ = otp_manager.verify_otp_detailed(cid2, driver_id, otp2)
+        self.assertFalse(ok_exp)
+        self.assertIn("expired", msg_exp)
+
+        # Valid verification + single-use redemption
+        otp_manager._last_requested_at.clear()
+        cid3, _, otp3 = otp_manager.request_otp(driver_id, "driver@bbmp.gov.in")
+        ok_good, _, _ = otp_manager.verify_otp_detailed(cid3, driver_id, otp3)
+        self.assertTrue(ok_good)
+        self.assertTrue(otp_manager.validate_and_redeem(cid3, driver_id))
+        self.assertFalse(otp_manager.validate_and_redeem(cid3, driver_id))
 
 
 if __name__ == "__main__":
