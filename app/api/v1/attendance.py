@@ -606,7 +606,11 @@ async def review_attendance(
 # --- Email OTP Attendance Endpoints & Today's Attendance ---
 
 from app.services.otp_service import otp_manager
-from app.services.attendance_service import record_check_in
+from app.services.attendance_service import (
+    calculate_haversine_distance_meters,
+    extract_point_coordinates,
+    record_check_in,
+)
 from app.models.ward import Ward, UserWardAssignment
 from app.models.attendance import MusterPoint
 from app.schemas.attendance import (
@@ -616,6 +620,35 @@ from app.schemas.attendance import (
     AttendanceOtpCheckInRequest,
     WorkerAssignmentResponse,
 )
+
+
+def select_preferred_muster_point(muster_points: list[MusterPoint]) -> Optional[MusterPoint]:
+    """
+    Deterministically selects the active muster station for a ward.
+    When PILOT_ACTIVE is enabled and multiple active stations exist, prefers the active
+    station nearest to the configured pilot center (PILOT_CENTER_LAT, PILOT_CENTER_LON),
+    breaking ties deterministically by name and UUID.
+    """
+    if not muster_points:
+        return None
+    if len(muster_points) == 1:
+        return muster_points[0]
+
+    use_pilot_center = bool(getattr(settings, "PILOT_ACTIVE", False))
+    pilot_lat = getattr(settings, "PILOT_CENTER_LAT", None)
+    pilot_lon = getattr(settings, "PILOT_CENTER_LON", None)
+
+    def _sort_key(mp: MusterPoint) -> tuple[float, str, str]:
+        dist = 0.0
+        if use_pilot_center and pilot_lat is not None and pilot_lon is not None:
+            try:
+                mp_lat, mp_lon = extract_point_coordinates(mp.location)
+                dist = calculate_haversine_distance_meters(float(pilot_lat), float(pilot_lon), mp_lat, mp_lon)
+            except Exception:
+                dist = float("inf")
+        return (dist, (mp.name or "").lower(), str(mp.id))
+
+    return min(muster_points, key=_sort_key)
 
 
 @router.post(
@@ -829,12 +862,16 @@ async def otp_check_in(
             ward_id = ward_id or assign.ward_id
 
         if ward_id is not None and muster_point_id is None:
-            stmt_mp = select(MusterPoint).where(
-                MusterPoint.ward_id == ward_id,
-                MusterPoint.is_active.is_(True),
+            stmt_mp = (
+                select(MusterPoint)
+                .where(
+                    MusterPoint.ward_id == ward_id,
+                    MusterPoint.is_active.is_(True),
+                )
+                .order_by(MusterPoint.name.asc(), MusterPoint.id.asc())
             )
             res_mp = await db.execute(stmt_mp)
-            mp = res_mp.scalars().first()
+            mp = select_preferred_muster_point(list(res_mp.scalars().all()))
             if mp is not None:
                 muster_point_id = mp.id
 
@@ -1068,12 +1105,16 @@ async def get_worker_assignment(
         elif hasattr(ward, "number") and isinstance(ward.number, int):
             ward_number = ward.number
 
-        stmt_mp = select(MusterPoint).where(
-            MusterPoint.ward_id == ward.id,
-            MusterPoint.is_active.is_(True),
+        stmt_mp = (
+            select(MusterPoint)
+            .where(
+                MusterPoint.ward_id == ward.id,
+                MusterPoint.is_active.is_(True),
+            )
+            .order_by(MusterPoint.name.asc(), MusterPoint.id.asc())
         )
         res_mp = await db.execute(stmt_mp)
-        mp = res_mp.scalars().first()
+        mp = select_preferred_muster_point(list(res_mp.scalars().all()))
         if mp:
             mp_id = mp.id
             mp_name = mp.name
