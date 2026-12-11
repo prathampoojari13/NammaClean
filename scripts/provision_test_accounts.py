@@ -34,7 +34,7 @@ import subprocess
 import tempfile
 from datetime import datetime, date, timezone
 from pathlib import Path
-from typing import Optional, Dict, Any, List, Tuple
+from typing import Optional, Dict, Any, List, Tuple, Set
 
 # Ensure project root is in sys.path
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -186,17 +186,40 @@ def is_production_database_url(db_url: str) -> bool:
     return True
 
 
-def normalize_sync_db_url(raw_url: str) -> str:
-    """Validates scheme and normalizes a PostgreSQL URL for sync psycopg2 SQLAlchemy."""
+def normalize_sync_db_url(raw_url: str, source_label: str = "Target database URL") -> str:
+    """Validates scheme and normalizes a PostgreSQL URL for sync psycopg2 SQLAlchemy without leaking secrets."""
+    from urllib.parse import urlparse
+
     cleaned = (raw_url or "").strip().strip("'\"")
+    if not cleaned:
+        raise ProvisioningError(
+            f"{source_label} is empty (expected a postgres:// or postgresql:// URL)."
+        )
+    if cleaned.lower().startswith("psql ") or cleaned.lower() == "psql":
+        raise ProvisioningError(
+            f"{source_label} is malformed: starts with 'psql' command prefix instead of postgres:// or postgresql://."
+        )
+    if "://" in cleaned:
+        prefix = cleaned.split("://", 1)[0]
+        if "=" in prefix:
+            raise ProvisioningError(
+                f"{source_label} is malformed: includes a 'KEY=' prefix before the postgres:// or postgresql:// scheme."
+            )
     if not (
         cleaned.startswith("postgres://")
         or cleaned.startswith("postgresql://")
         or cleaned.startswith("postgresql+psycopg2://")
     ):
         raise ProvisioningError(
-            "Target database URL is invalid or malformed (expected postgres:// or postgresql://)."
+            f"{source_label} is invalid or malformed (expected postgres:// or postgresql://)."
         )
+
+    parsed = urlparse(cleaned)
+    if not parsed.hostname:
+        raise ProvisioningError(
+            f"{source_label} is malformed: missing database hostname."
+        )
+
     if cleaned.startswith("postgres://"):
         return cleaned.replace("postgres://", "postgresql+psycopg2://", 1)
     if cleaned.startswith("postgresql://") and not cleaned.startswith("postgresql+psycopg2://"):
@@ -212,29 +235,33 @@ def resolve_target_db_url(db_url_arg: Optional[str], target_staging: bool = Fals
     falls back to DATABASE_URL or Windows HKCU registry settings.
     """
     if not target_staging:
-        resolved = db_url_arg or get_db_url_from_env()
+        if db_url_arg is not None:
+            return normalize_sync_db_url(db_url_arg, source_label="--db-url")
+        resolved = get_db_url_from_env()
         if not resolved:
             raise ProvisioningError(
                 "Target database URL is not configured. Set RENDER_EXTERNAL_DB_URL or pass --db-url."
             )
-        return normalize_sync_db_url(resolved)
+        return normalize_sync_db_url(resolved, source_label="Target database URL")
 
-    if db_url_arg and db_url_arg.strip():
-        return normalize_sync_db_url(db_url_arg)
+    if db_url_arg is not None:
+        return normalize_sync_db_url(db_url_arg, source_label="--db-url")
 
-    staging_env = (os.environ.get("STAGING_DATABASE_URL") or "").strip()
-    render_env = (os.environ.get("RENDER_EXTERNAL_DB_URL") or "").strip()
-    if staging_env and render_env and staging_env != render_env:
-        raise ProvisioningError(
-            "Ambiguous staging target: both STAGING_DATABASE_URL and RENDER_EXTERNAL_DB_URL are set to different values."
+    if "STAGING_DATABASE_URL" in os.environ:
+        return normalize_sync_db_url(
+            os.environ["STAGING_DATABASE_URL"],
+            source_label="STAGING_DATABASE_URL",
         )
-    chosen = staging_env or render_env
-    if not chosen:
-        raise ProvisioningError(
-            "Staging target requires an explicit process-level STAGING_DATABASE_URL, "
-            "RENDER_EXTERNAL_DB_URL, or --db-url; inherited DATABASE_URL and registry fallbacks are disabled."
-        )
-    return normalize_sync_db_url(chosen)
+
+    if "RENDER_EXTERNAL_DB_URL" in os.environ:
+        render_env = (os.environ.get("RENDER_EXTERNAL_DB_URL") or "").strip()
+        if render_env:
+            return normalize_sync_db_url(render_env, source_label="RENDER_EXTERNAL_DB_URL")
+
+    raise ProvisioningError(
+        "Staging target requires an explicit process-level STAGING_DATABASE_URL, "
+        "RENDER_EXTERNAL_DB_URL, or --db-url; inherited DATABASE_URL and registry fallbacks are disabled."
+    )
 
 
 def validate_staging_target_url(normalized_url: str) -> Tuple[str, int, str]:
@@ -326,11 +353,37 @@ def validate_staging_revision(current_rev: Optional[str]) -> None:
         )
 
 
+def resolve_update_password_keys(targets: Optional[List[str]]) -> Optional[Set[str]]:
+    """
+    Validates --update-password-for values against ACCOUNT_SPECS keys or emails.
+    Returns None if no targeted accounts were specified; raises ProvisioningError on unknown identifiers.
+    """
+    if not targets:
+        return None
+
+    lookup: Dict[str, str] = {}
+    for spec in ACCOUNT_SPECS:
+        lookup[spec["key"].lower()] = spec["key"]
+        lookup[normalize_email(spec["email"])] = spec["key"]
+
+    resolved: Set[str] = set()
+    for raw in targets:
+        cleaned = (raw or "").strip().lower()
+        if not cleaned or cleaned not in lookup:
+            raise ProvisioningError(
+                f"Unknown account identifier for --update-password-for: '{raw}'. "
+                f"Valid keys: {', '.join(s['key'] for s in ACCOUNT_SPECS)}."
+            )
+        resolved.add(lookup[cleaned])
+    return resolved
+
+
 def provision_all_test_accounts(
     session: Session,
     passwords: Dict[str, str],
     update_passwords: bool = False,
     dry_run: bool = False,
+    update_password_keys: Optional[Set[str]] = None,
 ) -> Dict[str, Any]:
     """
     Provisions or verifies all test accounts and dependencies idempotently.
@@ -435,7 +488,12 @@ def provision_all_test_accounts(
                 updated = True
 
             sessions_revoked = 0
-            if pwd and update_passwords:
+            should_update_password = bool(pwd) and (
+                key in update_password_keys
+                if update_password_keys is not None
+                else update_passwords
+            )
+            if should_update_password:
                 user.password_hash = hash_password(pwd)
                 updated = True
                 revoked_res = session.execute(
@@ -447,10 +505,12 @@ def provision_all_test_accounts(
                     .values(revoked_at=utc_now())
                 )
                 sessions_revoked = int(revoked_res.rowcount or 0)
+                mode_flag = "--update-password-for" if update_password_keys is not None else "--update-passwords"
                 logger.info(
-                    "Explicitly updated password and revoked %d active refresh session(s) for %s (--update-passwords).",
+                    "Explicitly updated password and revoked %d active refresh session(s) for %s (%s).",
                     sessions_revoked,
                     norm_email,
+                    mode_flag,
                 )
 
             if updated:
@@ -693,7 +753,19 @@ def main():
         "--update-passwords",
         action="store_true",
         default=False,
-        help="Update passwords for accounts that already exist.",
+        help="Update passwords for all existing test accounts in ACCOUNT_SPECS.",
+    )
+    parser.add_argument(
+        "--update-password-for",
+        dest="update_password_for",
+        action="append",
+        default=None,
+        help=(
+            "Target a single account (ACCOUNT_SPECS key such as 'officer' or registered email) "
+            "for password reset and refresh-token revocation without modifying other accounts. "
+            "May be passed multiple times; always writes credentials via --output-credentials-file "
+            "or a unique system-temp file without printing passwords."
+        ),
     )
     parser.add_argument(
         "--passwords-file",
@@ -709,6 +781,12 @@ def main():
     )
 
     args = parser.parse_args()
+
+    try:
+        update_password_keys = resolve_update_password_keys(args.update_password_for)
+    except ProvisioningError as exc:
+        print(f"Error: {exc}")
+        sys.exit(2)
 
     # Determine and normalize target database URL (never silently fall back to localhost or, in staging mode, to inherited production settings)
     try:
@@ -812,9 +890,20 @@ def main():
                     passwords=passwords,
                     update_passwords=args.update_passwords,
                     dry_run=args.dry_run,
+                    update_password_keys=update_password_keys,
                 )
                 if not args.dry_run:
-                    if args.output_credentials_file:
+                    if args.output_credentials_file or update_password_keys is not None:
+                        creds_target = (
+                            Path(args.output_credentials_file)
+                            if args.output_credentials_file
+                            else default_credentials_output_path()
+                        )
+                        out_specs = (
+                            [s for s in ACCOUNT_SPECS if s["key"] in update_password_keys]
+                            if update_password_keys is not None
+                            else ACCOUNT_SPECS
+                        )
                         out_data = {
                             spec["key"]: {
                                 "role": spec["role"],
@@ -824,11 +913,9 @@ def main():
                                 "portal": spec["portal"],
                                 "dashboard": spec["dashboard"],
                             }
-                            for spec in ACCOUNT_SPECS
+                            for spec in out_specs
                         }
-                        saved_path = write_secure_credentials_file(
-                            Path(args.output_credentials_file), out_data
-                        )
+                        saved_path = write_secure_credentials_file(creds_target, out_data)
                     session.commit()
                     print("\n" + "=" * 70)
                     print("[SUCCESS] Production test accounts and dependencies provisioned:")

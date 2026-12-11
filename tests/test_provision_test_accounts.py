@@ -30,6 +30,7 @@ from scripts.provision_test_accounts import (
     resolve_target_db_url,
     validate_staging_target_url,
     validate_staging_revision,
+    resolve_update_password_keys,
     default_credentials_output_path,
     write_secure_credentials_file,
     provision_all_test_accounts,
@@ -113,7 +114,7 @@ def test_staging_target_validation_accepts_expected_and_rejects_prod_or_wrong_db
         validate_staging_target_url(wrong_db_url)
 
 
-def test_staging_url_resolution_blocks_inherited_fallback_and_ambiguity(monkeypatch):
+def test_staging_url_resolution_precedence_and_validation(monkeypatch):
     monkeypatch.delenv("STAGING_DATABASE_URL", raising=False)
     monkeypatch.delenv("RENDER_EXTERNAL_DB_URL", raising=False)
     monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@dpg-prod.render.com/nammaclean_postgis")
@@ -122,11 +123,58 @@ def test_staging_url_resolution_blocks_inherited_fallback_and_ambiguity(monkeypa
     with pytest.raises(ProvisioningError, match="Staging target requires an explicit"):
         resolve_target_db_url(None, target_staging=True)
 
-    # Ambiguous when STAGING_DATABASE_URL and RENDER_EXTERNAL_DB_URL disagree
-    monkeypatch.setenv("STAGING_DATABASE_URL", f"postgresql://u:p@{STAGING_EXPECTED_HOST}/{STAGING_EXPECTED_DB}")
-    monkeypatch.setenv("RENDER_EXTERNAL_DB_URL", "postgresql://u:p@other-host/otherdb")
-    with pytest.raises(ProvisioningError, match="Ambiguous staging target"):
+    # Explicit STAGING_DATABASE_URL takes precedence over inherited production RENDER_EXTERNAL_DB_URL
+    staging_url = f"postgresql://u:p@{STAGING_EXPECTED_HOST}/{STAGING_EXPECTED_DB}"
+    prod_url = "postgresql://u:secret_pw@dpg-prod.render.com/nammaclean_postgis"
+    monkeypatch.setenv("STAGING_DATABASE_URL", staging_url)
+    monkeypatch.setenv("RENDER_EXTERNAL_DB_URL", prod_url)
+    resolved = resolve_target_db_url(None, target_staging=True)
+    host, port, db = validate_staging_target_url(resolved)
+    assert host == STAGING_EXPECTED_HOST
+    assert db == STAGING_EXPECTED_DB
+
+    # When STAGING_DATABASE_URL is unset, inherited production RENDER_EXTERNAL_DB_URL is rejected by staging guard
+    monkeypatch.delenv("STAGING_DATABASE_URL", raising=False)
+    fallback_prod = resolve_target_db_url(None, target_staging=True)
+    with pytest.raises(ProvisioningError, match="STAGING GUARD ABORT"):
+        validate_staging_target_url(fallback_prod)
+
+    # Malformed STAGING_DATABASE_URL raises ProvisioningError without leaking input
+    monkeypatch.setenv("STAGING_DATABASE_URL", "not-a-valid-postgres-url-secret123")
+    with pytest.raises(ProvisioningError, match="invalid or malformed") as mal_exc:
         resolve_target_db_url(None, target_staging=True)
+    assert "secret123" not in str(mal_exc.value)
+
+    # Set-but-empty STAGING_DATABASE_URL fails clearly instead of silently falling back to RENDER_EXTERNAL_DB_URL
+    monkeypatch.setenv("STAGING_DATABASE_URL", "   ")
+    monkeypatch.setenv("RENDER_EXTERNAL_DB_URL", prod_url)
+    with pytest.raises(ProvisioningError, match="STAGING_DATABASE_URL is empty"):
+        resolve_target_db_url(None, target_staging=True)
+
+    # Neon 'psql ...' copy-paste snippet is rejected clearly without leaking credentials
+    monkeypatch.setenv("STAGING_DATABASE_URL", f"psql 'postgresql://u:secret_pw@{STAGING_EXPECTED_HOST}/{STAGING_EXPECTED_DB}'")
+    with pytest.raises(ProvisioningError, match="starts with 'psql' command prefix") as psql_exc:
+        resolve_target_db_url(None, target_staging=True)
+    assert "secret_pw" not in str(psql_exc.value)
+
+    # 'KEY=postgresql://...' assignment copy-paste is rejected clearly without leaking credentials
+    monkeypatch.setenv("STAGING_DATABASE_URL", f"DATABASE_URL=postgresql://u:secret_pw@{STAGING_EXPECTED_HOST}/{STAGING_EXPECTED_DB}")
+    with pytest.raises(ProvisioningError, match="includes a 'KEY=' prefix") as key_exc:
+        resolve_target_db_url(None, target_staging=True)
+    assert "secret_pw" not in str(key_exc.value)
+
+    # Missing hostname in URL fails clearly
+    monkeypatch.setenv("STAGING_DATABASE_URL", "postgresql:///neondb")
+    with pytest.raises(ProvisioningError, match="missing database hostname"):
+        resolve_target_db_url(None, target_staging=True)
+
+
+def test_normalize_sync_db_url_valid_schemes():
+    """Verify valid postgres://, postgresql://, and quoted URLs normalize to postgresql+psycopg2://."""
+    expected = f"postgresql+psycopg2://u:p@{STAGING_EXPECTED_HOST}:5432/{STAGING_EXPECTED_DB}?sslmode=require"
+    assert normalize_sync_db_url(f"postgres://u:p@{STAGING_EXPECTED_HOST}:5432/{STAGING_EXPECTED_DB}?sslmode=require") == expected
+    assert normalize_sync_db_url(f"  'postgresql://u:p@{STAGING_EXPECTED_HOST}:5432/{STAGING_EXPECTED_DB}?sslmode=require'  ") == expected
+    assert normalize_sync_db_url(expected) == expected
 
 
 def test_staging_revision_validation():
@@ -397,6 +445,237 @@ def test_update_passwords_revokes_target_refresh_tokens_only():
             session.rollback()
     finally:
         engine.dispose()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="PowerShell helper test is Windows-specific")
+def test_powershell_helper_validation_and_guard():
+    """Verify scripts/run_staging_provisioning.ps1 validates Neon URLs and rejects prod/malformed URLs without leaking secrets."""
+    helper_path = PROJECT_ROOT / "scripts" / "run_staging_provisioning.ps1"
+    assert helper_path.exists()
+
+    def run_ps_check(raw_url: str) -> subprocess.CompletedProcess:
+        # Pass raw_url via environment variable only to test Test-StagingDatabaseUrl without shell escaping issues
+        env = os.environ.copy()
+        env["_TEST_RAW_URL"] = raw_url
+        cmd = [
+            "powershell",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            f". '{helper_path}'; $res = Test-StagingDatabaseUrl -RawUrl $env:_TEST_RAW_URL; Write-Output ($res.Host + '|' + $res.Port + '|' + $res.Database)",
+        ]
+        return subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=15)
+
+    valid_res = run_ps_check(
+        f"postgresql://neondb_owner:secret_pw_123@{STAGING_EXPECTED_HOST}:5432/{STAGING_EXPECTED_DB}?sslmode=require"
+    )
+    assert valid_res.returncode == 0, valid_res.stderr
+    assert valid_res.stdout.strip() == f"{STAGING_EXPECTED_HOST}|5432|{STAGING_EXPECTED_DB}"
+    assert "secret_pw_123" not in valid_res.stdout
+    assert "secret_pw_123" not in valid_res.stderr
+
+    empty_res = run_ps_check("   ")
+    assert empty_res.returncode != 0
+    assert "STAGING_DATABASE_URL is empty" in empty_res.stderr
+
+    psql_res = run_ps_check(f"psql 'postgresql://u:secret_pw_123@{STAGING_EXPECTED_HOST}/{STAGING_EXPECTED_DB}'")
+    assert psql_res.returncode != 0
+    assert "psql" in psql_res.stderr
+    assert "secret_pw_123" not in psql_res.stderr
+
+    prod_res = run_ps_check("postgresql://prod_u:secret_pw_123@dpg-dc3dofgm7kps73e003k0-a.oregon-postgres.render.com/nammaclean_postgis")
+    assert prod_res.returncode != 0
+    assert "STAGING GUARD ABORT" in prod_res.stderr
+    assert "secret_pw_123" not in prod_res.stderr
+
+    wrong_db_res = run_ps_check(f"postgresql://u:secret_pw_123@{STAGING_EXPECTED_HOST}/otherdb")
+    assert wrong_db_res.returncode != 0
+    assert "STAGING GUARD ABORT" in wrong_db_res.stderr
+    assert "secret_pw_123" not in wrong_db_res.stderr
+
+
+def test_resolve_update_password_keys_and_unknown_rejection(monkeypatch, capsys):
+    """Verify --update-password-for accepts keys or emails and rejects unknown identifiers before DB access."""
+    assert resolve_update_password_keys(None) is None
+    assert resolve_update_password_keys(["officer"]) == {"officer"}
+    assert resolve_update_password_keys(["  NammaClean.Officer.Test@gmail.com  "]) == {"officer"}
+    assert resolve_update_password_keys(["officer", "driver"]) == {"officer", "driver"}
+
+    with pytest.raises(ProvisioningError, match="Unknown account identifier"):
+        resolve_update_password_keys(["nonexistent_role"])
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["provision_test_accounts.py", "--target-staging", "--update-password-for", "not-a-valid-account"],
+    )
+    with patch("scripts.provision_test_accounts.create_engine") as mock_engine:
+        with pytest.raises(SystemExit) as exc:
+            provision_main()
+        assert exc.value.code == 2
+        mock_engine.assert_not_called()
+    assert "Unknown account identifier" in capsys.readouterr().out
+
+
+def test_single_account_reset_and_global_reset_isolation():
+    """Verify update_password_keys={'officer'} updates only officer password/tokens, while update_passwords=True updates all."""
+    from app.core.security import verify_password
+
+    ward_id = uuid.uuid4()
+    fake_ward = MagicMock(id=ward_id, ward_code="BBMP-W004")
+    fake_mp = MagicMock(id=uuid.uuid4(), name="Muster", is_active=True)
+    fake_sched = MagicMock(id=uuid.uuid4())
+    fake_veh = MagicMock(id=uuid.uuid4(), registration_number="KA-50-P-0401", assigned_ward_id=ward_id)
+    fake_rt = MagicMock(id=uuid.uuid4(), route_code="YEL-F-04")
+
+    def make_users():
+        users = {}
+        for spec in ACCOUNT_SPECS:
+            u = MagicMock(
+                id=uuid.uuid4(),
+                email=spec["email"],
+                role=spec["role"],
+                status=UserStatus.ACTIVE.value,
+                official_id=spec["official_id"],
+                ward_id=ward_id,
+                password_hash=f"orig_hash_{spec['key']}",
+            )
+            users[spec["key"]] = u
+        fake_veh.assigned_driver_id = users["driver"].id
+        return users
+
+    def run_with_users(users, update_passwords: bool, update_password_keys):
+        revoked_user_ids = []
+        # Sequence of select() queries in provision_all_test_accounts:
+        # 1: Ward, 2: MusterPoint, 3..7: 5 Users, 8..10: 3 UserWardAssignments, 11: WorkerSchedule, 12: Vehicle, 13: CollectionRoute
+        select_results = [
+            fake_ward,
+            fake_mp,
+            users["citizen"],
+            users["officer"],
+            users["worker"],
+            users["driver"],
+            users["supervisor"],
+            MagicMock(id=uuid.uuid4()),
+            MagicMock(id=uuid.uuid4()),
+            MagicMock(id=uuid.uuid4()),
+            fake_sched,
+            fake_veh,
+            fake_rt,
+        ]
+        sel_iter = iter(select_results)
+
+        class FakeSession:
+            def execute(self, stmt):
+                res = MagicMock()
+                stmt_str = str(stmt)
+                if stmt_str.lstrip().upper().startswith("UPDATE"):
+                    params = stmt.compile().params
+                    for uid in params.values():
+                        if isinstance(uid, uuid.UUID):
+                            revoked_user_ids.append(uid)
+                    res.rowcount = 1
+                    return res
+                obj = next(sel_iter)
+                res.scalars.return_value.first.return_value = obj
+                return res
+
+            def flush(self):
+                pass
+
+            def rollback(self):
+                pass
+
+        pwds = {s["key"]: generate_secure_password(18) for s in ACCOUNT_SPECS}
+        summary = provision_all_test_accounts(
+            FakeSession(),
+            passwords=pwds,
+            update_passwords=update_passwords,
+            dry_run=False,
+            update_password_keys=update_password_keys,
+        )
+        return summary, pwds, revoked_user_ids
+
+    # 1. Targeted reset for officer only
+    users_targeted = make_users()
+    summary_t, pwds_t, revoked_t = run_with_users(users_targeted, update_passwords=False, update_password_keys={"officer"})
+    assert summary_t["accounts"]["officer"]["action"] == "UPDATED"
+    assert summary_t["accounts"]["officer"]["sessions_revoked"] == 1
+    assert verify_password(pwds_t["officer"], users_targeted["officer"].password_hash) is True
+    assert revoked_t == [users_targeted["officer"].id]
+
+    for other_key in ("citizen", "worker", "driver", "supervisor"):
+        assert summary_t["accounts"][other_key]["action"] == "REUSED"
+        assert summary_t["accounts"][other_key]["sessions_revoked"] == 0
+        assert users_targeted[other_key].password_hash == f"orig_hash_{other_key}"
+        assert users_targeted[other_key].id not in revoked_t
+
+    # 2. Global reset (--update-passwords without --update-password-for) still updates all 5
+    users_global = make_users()
+    summary_g, pwds_g, revoked_g = run_with_users(users_global, update_passwords=True, update_password_keys=None)
+    for spec in ACCOUNT_SPECS:
+        k = spec["key"]
+        assert summary_g["accounts"][k]["action"] == "UPDATED"
+        assert verify_password(pwds_g[k], users_global[k].password_hash) is True
+        assert users_global[k].id in revoked_g
+
+
+def test_main_update_password_for_writes_only_targeted_credentials_and_suppresses_stdout(tmp_path, monkeypatch, capsys):
+    """Verify main() with --update-password-for writes only the targeted account's credentials to file."""
+    staging_url = f"postgresql://user:secret_pw@{STAGING_EXPECTED_HOST}:5432/{STAGING_EXPECTED_DB}"
+    monkeypatch.setenv("STAGING_DATABASE_URL", staging_url)
+    monkeypatch.delenv("RENDER_EXTERNAL_DB_URL", raising=False)
+
+    creds_file = tmp_path / "officer_only_creds.json"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "provision_test_accounts.py",
+            "--target-staging",
+            "--confirm-production",
+            "--update-password-for",
+            "officer",
+            "--output-credentials-file",
+            str(creds_file),
+        ],
+    )
+    fake_session = MagicMock()
+    fake_session.execute.return_value.first.return_value = (STAGING_EXPECTED_REVISION,)
+    fake_ctx = MagicMock()
+    fake_ctx.__enter__.return_value = fake_session
+    fake_ctx.__exit__.return_value = False
+
+    fake_summary = {
+        "ward": {"action": "REUSED", "code": "BBMP-W004"},
+        "muster_point": {"action": "REUSED", "id": "mp-1"},
+        "vehicle": {"action": "REUSED", "reg": "KA-50-P-0401"},
+        "route": {"action": "REUSED", "code": "YEL-F-04"},
+        "schedule": {"action": "REUSED", "id": "sched-1"},
+        "accounts": {
+            s["key"]: {
+                "action": "UPDATED" if s["key"] == "officer" else "REUSED",
+                "id": f"id-{s['key']}",
+            }
+            for s in ACCOUNT_SPECS
+        },
+    }
+
+    with patch("scripts.provision_test_accounts.create_engine", return_value=MagicMock()), \
+         patch("scripts.provision_test_accounts.Session", return_value=fake_ctx), \
+         patch("scripts.provision_test_accounts.provision_all_test_accounts", return_value=fake_summary) as mock_prov:
+        provision_main()
+
+    assert mock_prov.call_args.kwargs["update_password_keys"] == {"officer"}
+    assert creds_file.exists()
+    written = json.loads(creds_file.read_text(encoding="utf-8"))
+    assert list(written.keys()) == ["officer"]
+    assert written["officer"]["email"] == "nammaclean.officer.test@gmail.com"
+    captured = capsys.readouterr()
+    assert written["officer"]["password"] not in captured.out
+    assert written["officer"]["password"] not in captured.err
+    assert "secret_pw" not in captured.out
+    assert "secret_pw" not in captured.err
 
 
 if __name__ == "__main__":
