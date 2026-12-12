@@ -32,9 +32,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import require_roles, verify_ward_access
 from app.core.database import get_db
 from app.core.config import settings
-from app.models.enums import UserRole, AttendanceStatus
+from app.models.enums import UserRole, AttendanceStatus, VehicleStatus
 from app.models.user import User
 from app.models.attendance import AttendanceRecord
+from app.models.vehicle import Vehicle
 from app.schemas.attendance import (
     AttendanceQrIssueResponse,
     AttendanceQrCheckInRequest,
@@ -311,6 +312,15 @@ async def check_out(
             check_out_time=server_now,
             accuracy_meters=payload.accuracy_meters,
         )
+        if current_user.role == UserRole.DRIVER.value:
+            veh_stmt = select(Vehicle).where(
+                Vehicle.assigned_driver_id == current_user.id,
+                Vehicle.status == VehicleStatus.ON_DUTY.value,
+            )
+            veh_res = await db.execute(veh_stmt)
+            for assigned_vehicle in veh_res.scalars().all():
+                assigned_vehicle.status = VehicleStatus.IDLE.value
+                assigned_vehicle.updated_at = server_now
         await db.commit()
         await db.refresh(record)
 

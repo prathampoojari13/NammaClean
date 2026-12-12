@@ -25,6 +25,7 @@ from app.models.ward import Ward, UserWardAssignment
 from app.models.vehicle import Vehicle, VehiclePosition
 from app.models.attendance import AttendanceRecord
 from app.models.route import CollectionRoute
+from app.services.attendance_service import get_kolkata_workday_date
 from app.schemas.driver import (
     DriverCreateRequest,
     DriverUpdateRequest,
@@ -94,8 +95,8 @@ async def _build_driver_summary(
         if last_seen_at is not None:
             is_stale = (now - last_seen_at) > freshness_threshold
 
-    # Check today's attendance record for duty start timestamp
-    today = now.date()
+    # Check today's attendance record for duty start timestamp and check-out consistency
+    today = get_kolkata_workday_date(now)
     att_stmt = (
         select(AttendanceRecord)
         .where(
@@ -108,10 +109,11 @@ async def _build_driver_summary(
     today_att = att_res.scalars().first()
     if today_att is not None and today_att.check_in_at is not None:
         duty_start_time = today_att.check_in_at
-        if today_att.check_out_at is None and duty_status != "OFFLINE":
+        if today_att.check_out_at is not None:
+            if duty_status != "OFFLINE":
+                duty_status = "IDLE"
+        elif duty_status != "OFFLINE":
             duty_status = "ON_DUTY"
-        elif today_att.check_out_at is not None and vehicle and vehicle.status != VehicleStatus.ON_DUTY.value:
-            duty_status = "IDLE"
 
     return DriverSummaryResponse(
         id=driver.id,
@@ -646,12 +648,35 @@ async def start_driver_duty(
         )
 
     now = utc_now()
+    today = get_kolkata_workday_date(now)
 
-    # 3. Set vehicle to ON_DUTY
+    # 3. Require an active (checked-in, not checked-out) attendance record for today
+    att_stmt = (
+        select(AttendanceRecord)
+        .where(
+            AttendanceRecord.worker_id == current_user.id,
+            AttendanceRecord.attendance_date == today,
+        )
+        .order_by(AttendanceRecord.created_at.desc())
+    )
+    att_res = await db.execute(att_stmt)
+    today_att = att_res.scalars().first()
+    if today_att is None or today_att.check_in_at is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Attendance check-in is required before starting duty. Complete OTP and geofence check-in in the Attendance tab first.",
+        )
+    if today_att.check_out_at is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Today's attendance is already checked out. Another duty shift cannot be started on the same workday.",
+        )
+
+    # 4. Set vehicle to ON_DUTY
     vehicle.status = VehicleStatus.ON_DUTY.value
     vehicle.updated_at = now
 
-    # 4. Optional starting location ping
+    # 5. Optional starting location ping
     if payload.latitude is not None and payload.longitude is not None:
         point_geom = WKTElement(f"POINT({payload.longitude} {payload.latitude})", srid=4326)
         position = VehiclePosition(
@@ -714,7 +739,7 @@ async def end_driver_duty(
 
     # Append post-trip vehicle condition note if a verified attendance record exists for today
     if payload.vehicle_condition_notes:
-        today = now.date()
+        today = get_kolkata_workday_date(now)
         att_stmt = select(AttendanceRecord).where(
             AttendanceRecord.worker_id == current_user.id,
             AttendanceRecord.attendance_date == today,

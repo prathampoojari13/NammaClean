@@ -1,0 +1,314 @@
+"""
+Isolated unit tests for synchronizing Driver Duty (Vehicle.status) with
+daily AttendanceRecord lifecycle (OTP/geofence check-in and check-out).
+Run with: pytest --noconftest tests/test_driver_duty_attendance_sync.py
+"""
+
+import asyncio
+import sys
+import uuid
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from app.api.deps import get_current_user
+from app.api.v1.attendance import check_out
+from app.api.v1.drivers import _build_driver_summary, start_driver_duty
+from app.core.database import get_db
+from app.main import app
+from app.models.attendance import AttendanceRecord
+from app.models.enums import AttendanceStatus, UserRole, UserStatus, VehicleStatus
+from app.models.user import User
+from app.models.vehicle import Vehicle
+from app.schemas.attendance import AttendanceCheckOutRequest
+from app.schemas.driver import DriverDutyStartRequest
+from app.services.attendance_service import get_kolkata_workday_date
+
+
+def _make_driver(ward_id: uuid.UUID | None = None) -> User:
+    now = datetime.now(timezone.utc)
+    return User(
+        id=uuid.uuid4(),
+        email="driver.sync.test@nammaclean.test",
+        full_name="Test Driver",
+        official_id="BBMP-DRV-901",
+        password_hash="mock_hash",
+        role=UserRole.DRIVER.value,
+        status=UserStatus.ACTIVE.value,
+        ward_id=ward_id or uuid.uuid4(),
+        created_at=now,
+        updated_at=now,
+    )
+
+
+def _make_vehicle(driver: User, status_val: str = VehicleStatus.IDLE.value) -> Vehicle:
+    now = datetime.now(timezone.utc)
+    return Vehicle(
+        id=uuid.uuid4(),
+        registration_number="KA-50-P-9001",
+        vehicle_type="AUTO_TIPPER",
+        assigned_ward_id=driver.ward_id,
+        assigned_driver_id=driver.id,
+        status=status_val,
+        is_published=True,
+        is_simulated=False,
+        created_at=now,
+        updated_at=now,
+    )
+
+
+def _make_attendance(
+    driver: User,
+    *,
+    check_in_at: datetime | None,
+    check_out_at: datetime | None = None,
+    status_val: str = AttendanceStatus.PRESENT.value,
+    exception_reason: str | None = None,
+    check_out_distance_meters: float | None = None,
+) -> AttendanceRecord:
+    now = datetime.now(timezone.utc)
+    return AttendanceRecord(
+        id=uuid.uuid4(),
+        worker_id=driver.id,
+        ward_id=driver.ward_id or uuid.uuid4(),
+        muster_point_id=uuid.uuid4(),
+        attendance_date=get_kolkata_workday_date(now),
+        check_in_at=check_in_at,
+        check_out_at=check_out_at,
+        status=status_val,
+        exception_reason=exception_reason,
+        check_out_distance_meters=check_out_distance_meters,
+        created_at=now,
+        updated_at=now,
+    )
+
+
+def _scalar_result(value):
+    res = MagicMock()
+    res.scalars.return_value.first.return_value = value
+    return res
+
+
+def _scalars_all_result(values):
+    res = MagicMock()
+    res.scalars.return_value.all.return_value = values
+    return res
+
+
+def test_1_start_duty_without_today_attendance_is_rejected():
+    driver = _make_driver()
+    vehicle = _make_vehicle(driver, VehicleStatus.IDLE.value)
+
+    fake_db = MagicMock()
+    fake_db.execute = AsyncMock(side_effect=[_scalar_result(vehicle), _scalar_result(None)])
+    fake_db.commit = AsyncMock()
+
+    with pytest.raises(HTTPException) as exc_info:
+        asyncio.run(
+            start_driver_duty(
+                payload=DriverDutyStartRequest(),
+                current_user=driver,
+                db=fake_db,
+            )
+        )
+
+    assert exc_info.value.status_code == 409
+    assert "Attendance check-in is required" in exc_info.value.detail
+    assert vehicle.status == VehicleStatus.IDLE.value
+    fake_db.commit.assert_not_awaited()
+
+
+def test_2_start_duty_after_checkout_is_rejected():
+    driver = _make_driver()
+    vehicle = _make_vehicle(driver, VehicleStatus.IDLE.value)
+    now = datetime.now(timezone.utc)
+    checked_out_att = _make_attendance(
+        driver,
+        check_in_at=now - timedelta(hours=6),
+        check_out_at=now - timedelta(minutes=15),
+    )
+
+    fake_db = MagicMock()
+    fake_db.execute = AsyncMock(side_effect=[_scalar_result(vehicle), _scalar_result(checked_out_att)])
+    fake_db.commit = AsyncMock()
+
+    with pytest.raises(HTTPException) as exc_info:
+        asyncio.run(
+            start_driver_duty(
+                payload=DriverDutyStartRequest(),
+                current_user=driver,
+                db=fake_db,
+            )
+        )
+
+    assert exc_info.value.status_code == 409
+    assert "already checked out" in exc_info.value.detail
+    assert vehicle.status == VehicleStatus.IDLE.value
+    fake_db.commit.assert_not_awaited()
+
+
+def test_3_start_duty_with_valid_active_attendance_succeeds():
+    driver = _make_driver()
+    vehicle = _make_vehicle(driver, VehicleStatus.IDLE.value)
+    now = datetime.now(timezone.utc)
+    active_att = _make_attendance(driver, check_in_at=now - timedelta(minutes=10), check_out_at=None)
+
+    fake_db = MagicMock()
+    fake_db.execute = AsyncMock(side_effect=[_scalar_result(vehicle), _scalar_result(active_att)])
+    fake_db.commit = AsyncMock()
+    fake_db.refresh = AsyncMock()
+
+    mock_summary = MagicMock()
+    mock_summary.duty_status = "ON_DUTY"
+
+    with patch("app.api.v1.drivers.get_driver_me", new=AsyncMock(return_value=mock_summary)):
+        resp = asyncio.run(
+            start_driver_duty(
+                payload=DriverDutyStartRequest(),
+                current_user=driver,
+                db=fake_db,
+            )
+        )
+
+    assert vehicle.status == VehicleStatus.ON_DUTY.value
+    assert resp.duty_status == "ON_DUTY"
+    fake_db.commit.assert_awaited_once()
+
+
+def test_4_geofenced_checkout_synchronizes_vehicle_to_idle():
+    driver = _make_driver()
+    vehicle = _make_vehicle(driver, VehicleStatus.ON_DUTY.value)
+    now = datetime.now(timezone.utc)
+    checked_out_att = _make_attendance(
+        driver,
+        check_in_at=now - timedelta(hours=4),
+        check_out_at=now,
+        status_val=AttendanceStatus.PRESENT.value,
+        check_out_distance_meters=18.4,
+    )
+    checked_out_att.duration_minutes = 240
+
+    fake_db = MagicMock()
+    fake_db.execute = AsyncMock(return_value=_scalars_all_result([vehicle]))
+    fake_db.commit = AsyncMock()
+    fake_db.refresh = AsyncMock()
+
+    payload = AttendanceCheckOutRequest(
+        latitude=13.1331,
+        longitude=77.5685,
+        accuracy_meters=12.0,
+        ward_id=driver.ward_id,
+        muster_point_id=checked_out_att.muster_point_id,
+    )
+
+    with patch("app.api.v1.attendance.record_check_out", new=AsyncMock(return_value=checked_out_att)), \
+         patch("app.api.v1.attendance.create_notification", new=AsyncMock()):
+        resp = asyncio.run(check_out(payload=payload, current_user=driver, db=fake_db))
+
+    assert vehicle.status == VehicleStatus.IDLE.value
+    assert resp.status == AttendanceStatus.PRESENT.value
+    assert resp.is_within_geofence is True
+    assert resp.check_out_at is not None
+
+
+def test_5_summary_does_not_show_on_duty_after_checkout():
+    driver = _make_driver()
+    # Even if vehicle status is stale ON_DUTY, checked-out attendance prevents ON_DUTY in summary
+    vehicle = _make_vehicle(driver, VehicleStatus.ON_DUTY.value)
+    now = datetime.now(timezone.utc)
+    checked_out_att = _make_attendance(
+        driver,
+        check_in_at=now - timedelta(hours=5),
+        check_out_at=now - timedelta(minutes=20),
+    )
+
+    fake_db = MagicMock()
+    fake_db.execute = AsyncMock(return_value=_scalar_result(checked_out_att))
+
+    summary = asyncio.run(
+        _build_driver_summary(
+            driver=driver,
+            vehicle=vehicle,
+            ward_name="Ward 4",
+            db=fake_db,
+        )
+    )
+
+    assert summary.duty_status == "IDLE"
+    assert summary.duty_status != "ON_DUTY"
+
+
+def test_6_unauthorized_roles_cannot_start_or_end_driver_duty():
+    now = datetime.now(timezone.utc)
+    non_driver = User(
+        id=uuid.uuid4(),
+        email="citizen@nammaclean.test",
+        full_name="Citizen User",
+        password_hash="mock_hash",
+        role=UserRole.CITIZEN.value,
+        status=UserStatus.ACTIVE.value,
+        created_at=now,
+        updated_at=now,
+    )
+
+    async def _override_user():
+        return non_driver
+
+    async def _override_db():
+        yield MagicMock()
+
+    app.dependency_overrides[get_current_user] = _override_user
+    app.dependency_overrides[get_db] = _override_db
+    try:
+        client = TestClient(app)
+        resp_start = client.post("/api/v1/drivers/me/duty/start", json={})
+        resp_end = client.post("/api/v1/drivers/me/duty/end", json={})
+        assert resp_start.status_code == 403
+        assert resp_end.status_code == 403
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_7_outside_geofence_checkout_preserves_exception_and_syncs_vehicle():
+    driver = _make_driver()
+    vehicle = _make_vehicle(driver, VehicleStatus.ON_DUTY.value)
+    now = datetime.now(timezone.utc)
+    exception_att = _make_attendance(
+        driver,
+        check_in_at=now - timedelta(hours=3),
+        check_out_at=now,
+        status_val=AttendanceStatus.EXCEPTION_PENDING.value,
+        exception_reason="Check-out outside geofence (420.5m from muster station)",
+        check_out_distance_meters=420.5,
+    )
+    exception_att.duration_minutes = 180
+
+    fake_db = MagicMock()
+    fake_db.execute = AsyncMock(return_value=_scalars_all_result([vehicle]))
+    fake_db.commit = AsyncMock()
+    fake_db.refresh = AsyncMock()
+
+    payload = AttendanceCheckOutRequest(
+        latitude=13.1370,
+        longitude=77.5710,
+        accuracy_meters=25.0,
+        ward_id=driver.ward_id,
+        muster_point_id=exception_att.muster_point_id,
+    )
+
+    with patch("app.api.v1.attendance.record_check_out", new=AsyncMock(return_value=exception_att)), \
+         patch("app.api.v1.attendance.create_notification", new=AsyncMock()):
+        resp = asyncio.run(check_out(payload=payload, current_user=driver, db=fake_db))
+
+    assert resp.status == AttendanceStatus.EXCEPTION_PENDING.value
+    assert resp.is_within_geofence is False
+    assert "outside designated geofence" in resp.message
+    assert vehicle.status == VehicleStatus.IDLE.value

@@ -267,6 +267,7 @@ export const DriverDashboard: React.FC = () => {
   };
 
   const handleOtpCheckIn = async () => {
+    if (isSubmittingCheckIn) return;
     if (!otpChallenge || !otpVerified) {
       setAttendanceError('Please request and verify your 6-digit OTP first.');
       return;
@@ -304,6 +305,7 @@ export const DriverDashboard: React.FC = () => {
   };
 
   const handleAttendanceCheckOut = async () => {
+    if (isSubmittingCheckOut || isFetchingAttGps) return;
     setAttendanceError(null);
     setAttendanceSuccess(null);
     const performCheckOut = async (lat: number, lon: number, acc?: number) => {
@@ -486,6 +488,15 @@ export const DriverDashboard: React.FC = () => {
 
   // 4. Start Duty Handler
   const handleStartDuty = async () => {
+    if (isSubmittingDuty) return;
+    if (!todayAttendance?.check_in_at) {
+      setActionError('Please complete OTP and geofence check-in in the Attendance tab before starting duty.');
+      return;
+    }
+    if (todayAttendance.check_out_at) {
+      setActionError("Today's attendance is already checked out. Another duty shift cannot start today.");
+      return;
+    }
     setActionError(null);
     setActionSuccess(null);
     setIsSubmittingDuty(true);
@@ -520,6 +531,7 @@ export const DriverDashboard: React.FC = () => {
       });
 
       setDriverContext(res);
+      await loadDriverData();
       setActionSuccess('Duty started successfully! Real-time GPS location sharing is now active.');
       addLog('Duty shift started. Assigned vehicle transitioned to ON_DUTY.', 'success');
     } catch (err: unknown) {
@@ -535,6 +547,7 @@ export const DriverDashboard: React.FC = () => {
 
   // 5. End Duty Handler
   const handleEndDuty = async () => {
+    if (isSubmittingDuty) return;
     setActionError(null);
     setActionSuccess(null);
     setIsSubmittingDuty(true);
@@ -542,6 +555,7 @@ export const DriverDashboard: React.FC = () => {
     try {
       const res = await endDriverDuty();
       setDriverContext(res);
+      await loadDriverData();
       setActionSuccess('Duty session ended successfully. Assigned vehicle is now IDLE.');
       addLog('Duty shift completed. Assigned vehicle transitioned to IDLE.', 'info');
       setIsGpsActive(false);
@@ -1097,12 +1111,23 @@ export const DriverDashboard: React.FC = () => {
                           type="button"
                           variant="primary"
                           onClick={handleStartDuty}
-                          disabled={isSubmittingDuty || !vehicle}
+                          disabled={
+                            isSubmittingDuty ||
+                            !vehicle ||
+                            !todayAttendance?.check_in_at ||
+                            Boolean(todayAttendance?.check_out_at)
+                          }
                           style={{
                             width: '100%',
                             padding: '1rem',
-                            backgroundColor: !vehicle ? '#94A3B8' : '#1B4D3E',
-                            borderColor: !vehicle ? '#94A3B8' : '#1B4D3E',
+                            backgroundColor:
+                              !vehicle || !todayAttendance?.check_in_at || Boolean(todayAttendance?.check_out_at)
+                                ? '#94A3B8'
+                                : '#1B4D3E',
+                            borderColor:
+                              !vehicle || !todayAttendance?.check_in_at || Boolean(todayAttendance?.check_out_at)
+                                ? '#94A3B8'
+                                : '#1B4D3E',
                             color: '#FFFFFF',
                             fontSize: '1.05rem',
                             fontWeight: 800,
@@ -1121,6 +1146,33 @@ export const DriverDashboard: React.FC = () => {
                       {!vehicle && (
                         <div style={{ marginTop: '0.75rem', fontSize: '0.8rem', color: '#D97706', textAlign: 'center' }}>
                           * A collection vehicle must be assigned by a supervisor before duty can start.
+                        </div>
+                      )}
+                      {vehicle && !isOnDuty && !todayAttendance?.check_in_at && (
+                        <div style={{ marginTop: '0.75rem', fontSize: '0.8rem', color: '#D97706', textAlign: 'center' }}>
+                          * Complete OTP &amp; GPS check-in in the{' '}
+                          <button
+                            type="button"
+                            onClick={() => setActiveTab('attendance')}
+                            style={{
+                              background: 'none',
+                              border: 'none',
+                              padding: 0,
+                              color: '#063321',
+                              fontWeight: 700,
+                              textDecoration: 'underline',
+                              cursor: 'pointer',
+                              fontSize: 'inherit',
+                            }}
+                          >
+                            Attendance
+                          </button>{' '}
+                          tab before starting duty.
+                        </div>
+                      )}
+                      {vehicle && !isOnDuty && Boolean(todayAttendance?.check_out_at) && (
+                        <div style={{ marginTop: '0.75rem', fontSize: '0.8rem', color: '#64748B', textAlign: 'center' }}>
+                          * Today&apos;s attendance is already checked out. Another duty shift cannot start today.
                         </div>
                       )}
                     </div>
