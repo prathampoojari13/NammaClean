@@ -312,3 +312,41 @@ def test_7_outside_geofence_checkout_preserves_exception_and_syncs_vehicle():
     assert resp.is_within_geofence is False
     assert "outside designated geofence" in resp.message
     assert vehicle.status == VehicleStatus.IDLE.value
+
+
+def test_8_summary_respects_idle_vehicle_even_with_active_checked_in_attendance():
+    driver = _make_driver()
+    idle_vehicle = _make_vehicle(driver, VehicleStatus.IDLE.value)
+    on_duty_vehicle = _make_vehicle(driver, VehicleStatus.ON_DUTY.value)
+    now = datetime.now(timezone.utc)
+    active_att = _make_attendance(
+        driver,
+        check_in_at=now - timedelta(hours=1),
+        check_out_at=None,
+    )
+
+    fake_db_idle = MagicMock()
+    fake_db_idle.execute = AsyncMock(return_value=_scalar_result(active_att))
+    summary_idle = asyncio.run(
+        _build_driver_summary(
+            driver=driver,
+            vehicle=idle_vehicle,
+            ward_name="Ward 4",
+            db=fake_db_idle,
+        )
+    )
+    assert summary_idle.duty_status == "IDLE"
+    assert summary_idle.duty_start_time == active_att.check_in_at
+
+    fake_db_active = MagicMock()
+    fake_db_active.execute = AsyncMock(return_value=_scalar_result(active_att))
+    summary_active = asyncio.run(
+        _build_driver_summary(
+            driver=driver,
+            vehicle=on_duty_vehicle,
+            ward_name="Ward 4",
+            db=fake_db_active,
+        )
+    )
+    assert summary_active.duty_status == "ON_DUTY"
+    assert summary_active.duty_start_time == active_att.check_in_at
