@@ -92,6 +92,7 @@ export const DriverDashboard: React.FC = () => {
     timestamp: Date;
   } | null>(null);
   const [lastPingTime, setLastPingTime] = useState<Date | null>(null);
+  const [coordSource, setCoordSource] = useState<'server' | 'device_unsynced'>('server');
   const [activityLogs, setActivityLogs] = useState<RecentLog[]>([]);
 
   // Driver Attendance & OTP State
@@ -154,12 +155,20 @@ export const DriverDashboard: React.FC = () => {
       setDriverAssignment(assignmentData);
       setAttendanceHistory(Array.isArray(historyData) ? historyData : []);
 
+      const rawLastSeenAt = contextData.assigned_vehicle?.last_seen_at;
+      const parsedLastSeenAt = rawLastSeenAt ? new Date(rawLastSeenAt) : null;
+      const validLastSeenAt =
+        parsedLastSeenAt !== null && !Number.isNaN(parsedLastSeenAt.getTime())
+          ? parsedLastSeenAt
+          : null;
+      setLastPingTime(validLastSeenAt);
       if (contextData.assigned_vehicle && contextData.assigned_vehicle.latitude && contextData.assigned_vehicle.longitude) {
         setLastCoords({
           latitude: contextData.assigned_vehicle.latitude,
           longitude: contextData.assigned_vehicle.longitude,
-          timestamp: contextData.assigned_vehicle.last_seen_at ? new Date(contextData.assigned_vehicle.last_seen_at) : new Date(),
+          timestamp: validLastSeenAt ?? new Date(),
         });
+        setCoordSource('server');
       }
     } catch (err: unknown) {
       const msg = typeof err === 'object' && err !== null && 'detail' in err
@@ -376,6 +385,7 @@ export const DriverDashboard: React.FC = () => {
 
         const now = new Date();
         setLastPingTime(now);
+        setCoordSource('server');
         setGpsError(null);
         addLog(`GPS telemetry broadcast: ${lat.toFixed(5)}, ${lon.toFixed(5)} (±${Math.round(accuracy || 0)}m)`, 'success');
 
@@ -430,6 +440,7 @@ export const DriverDashboard: React.FC = () => {
           heading: hdg,
           timestamp: new Date(),
         });
+        setCoordSource('device_unsynced');
 
         // Transmit if on duty
         if (driverContext?.duty_status === 'ON_DUTY') {
@@ -741,21 +752,24 @@ export const DriverDashboard: React.FC = () => {
         iconAnchor: [19, 19],
       });
 
+      const popupHtml = `
+        <div style="font-family: inherit; font-size: 0.85rem; padding: 4px; line-height: 1.4;">
+          <strong style="color: #183B2A; font-size: 0.95rem;">${driverContext?.assigned_vehicle?.registration_number || 'Assigned Vehicle'}</strong><br/>
+          Status: <span style="font-weight: 700; color: ${isOnDuty ? '#16A34A' : '#64748B'};">${driverContext?.duty_status || 'IDLE'}</span><br/>
+          ${coordSource === 'server' ? 'Position (Server)' : 'Device GPS (Unsynced)'}: ${lastCoords.latitude.toFixed(5)}, ${lastCoords.longitude.toFixed(5)}<br/>
+          Accuracy: ±${Math.round(lastCoords.accuracy || 0)}m
+        </div>
+      `;
+
       if (!driverMarkerRef.current) {
         driverMarkerRef.current = L.marker(latlng, { icon: vehicleIcon }).addTo(map);
-        driverMarkerRef.current.bindPopup(`
-          <div style="font-family: inherit; font-size: 0.85rem; padding: 4px; line-height: 1.4;">
-            <strong style="color: #183B2A; font-size: 0.95rem;">${driverContext?.assigned_vehicle?.registration_number || 'Assigned Vehicle'}</strong><br/>
-            Status: <span style="font-weight: 700; color: ${isOnDuty ? '#16A34A' : '#64748B'};">${driverContext?.duty_status || 'IDLE'}</span><br/>
-            Position: ${lastCoords.latitude.toFixed(5)}, ${lastCoords.longitude.toFixed(5)}<br/>
-            Accuracy: ±${Math.round(lastCoords.accuracy || 0)}m
-          </div>
-        `);
+        driverMarkerRef.current.bindPopup(popupHtml);
         // Pan or center map if it's currently at default fallback
         map.panTo(latlng, { animate: true });
       } else {
         driverMarkerRef.current.setLatLng(latlng);
         driverMarkerRef.current.setIcon(vehicleIcon);
+        driverMarkerRef.current.setPopupContent(popupHtml);
       }
 
       // Accuracy ring
@@ -774,7 +788,7 @@ export const DriverDashboard: React.FC = () => {
         }
       }
     }
-  }, [lastCoords, driverContext?.assigned_vehicle, driverContext?.duty_status, isOnDuty]);
+  }, [lastCoords, coordSource, driverContext?.assigned_vehicle, driverContext?.duty_status, isOnDuty]);
 
   const handleRecenter = () => {
     if (
@@ -791,9 +805,12 @@ export const DriverDashboard: React.FC = () => {
     }
   };
 
+  const serverSyncTimestamp =
+    lastPingTime ?? (coordSource === 'server' ? (lastCoords?.timestamp ?? null) : null);
   const isGpsStale =
     lastCoords !== null &&
-    Date.now() - lastCoords.timestamp.getTime() > 15 * 60 * 1000;
+    serverSyncTimestamp !== null &&
+    Date.now() - serverSyncTimestamp.getTime() > 15 * 60 * 1000;
 
   const driver = driverContext?.driver;
   const vehicle = driverContext?.assigned_vehicle;
@@ -1467,7 +1484,7 @@ export const DriverDashboard: React.FC = () => {
                     }}
                   >
                     <span>
-                      Coordinates:{' '}
+                      {coordSource === 'server' ? 'Coordinates (Server):' : 'Device GPS (Unsynced):'}{' '}
                       <strong style={{ color: '#0F172A', fontFamily: 'monospace' }}>
                         {lastCoords
                           ? `${lastCoords.latitude.toFixed(5)}, ${lastCoords.longitude.toFixed(5)}`
