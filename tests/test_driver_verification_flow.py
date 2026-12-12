@@ -15,10 +15,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from geoalchemy2.elements import WKTElement
 
 from app.core.security import create_access_token, hash_password
-from app.models.enums import UserRole, UserStatus, VehicleStatus, VehicleType
+from app.models.attendance import AttendanceRecord
+from app.models.enums import AttendanceStatus, UserRole, UserStatus, VehicleStatus, VehicleType
 from app.models.user import User
 from app.models.ward import Ward, UserWardAssignment
 from app.models.vehicle import Vehicle, VehiclePosition, utc_now
+from app.services.attendance_service import get_kolkata_workday_date
 
 
 @pytest.mark.asyncio
@@ -244,7 +246,27 @@ async def test_complete_driver_gps_to_maps_pipeline(
     assert assign_resp.status_code == 200
     assert assign_resp.json()["assigned_vehicle"]["id"] == str(vehicle.id)
 
-    # 2. Driver starts duty
+    # 2. Seed active checked-in attendance and driver starts duty
+    att_now = utc_now()
+    ward = Ward(
+        ward_code=f"W-{uuid.uuid4().hex[:4].upper()}",
+        display_name="Pipeline Test Ward",
+        boundary="SRID=4326;POLYGON((77.56 13.12, 77.58 13.12, 77.58 13.14, 77.56 13.14, 77.56 13.12))",
+    )
+    async_db_session.add(ward)
+    await async_db_session.flush()
+    async_db_session.add(
+        AttendanceRecord(
+            worker_id=driver.id,
+            ward_id=ward.id,
+            attendance_date=get_kolkata_workday_date(att_now),
+            check_in_at=att_now,
+            check_out_at=None,
+            status=AttendanceStatus.PRESENT.value,
+        )
+    )
+    await async_db_session.commit()
+
     start_resp = await async_client.post(
         "/api/v1/drivers/me/duty/start",
         json={"latitude": 13.0827, "longitude": 77.5877},
@@ -385,7 +407,27 @@ async def test_gps_edge_cases_and_error_handling(
     assert early_ping.status_code == 400
     assert "duty is active" in early_ping.json()["detail"]
 
-    # 4. Start duty
+    # 4. Seed active checked-in attendance and start duty
+    att_now = utc_now()
+    ward = Ward(
+        ward_code=f"W-{uuid.uuid4().hex[:4].upper()}",
+        display_name="Edge Case Test Ward",
+        boundary="SRID=4326;POLYGON((77.56 13.12, 77.58 13.12, 77.58 13.14, 77.56 13.14, 77.56 13.12))",
+    )
+    async_db_session.add(ward)
+    await async_db_session.flush()
+    async_db_session.add(
+        AttendanceRecord(
+            worker_id=driver.id,
+            ward_id=ward.id,
+            attendance_date=get_kolkata_workday_date(att_now),
+            check_in_at=att_now,
+            check_out_at=None,
+            status=AttendanceStatus.PRESENT.value,
+        )
+    )
+    await async_db_session.commit()
+
     await async_client.post("/api/v1/drivers/me/duty/start", json={}, headers=headers)
 
     # 5. Invalid latitude (> 90) -> 422
