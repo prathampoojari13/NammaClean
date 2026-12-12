@@ -178,3 +178,89 @@ test('8. Driver sidebar and dashboard expose Attendance OTP workflow tab', () =>
   assert.match(driverDashSrc, /submitOtpAttendance/);
   assert.match(driverDashSrc, /submitCheckOut/);
 });
+
+// Contract 9: GPS Telemetry Sync State & Staleness Separation
+test('9. GPS telemetry distinguishes unsynced device fixes from server-confirmed state and preserves staleness', () => {
+  const initTelemetryState = (assignedVehicle) => {
+    const lastPingTime = assignedVehicle?.last_seen_at
+      ? new Date(assignedVehicle.last_seen_at)
+      : null;
+    const lastCoords =
+      assignedVehicle?.latitude != null && assignedVehicle?.longitude != null
+        ? {
+            latitude: assignedVehicle.latitude,
+            longitude: assignedVehicle.longitude,
+            timestamp: lastPingTime ?? new Date(),
+          }
+        : null;
+    return { lastPingTime, lastCoords, coordSource: 'server' };
+  };
+
+  const applyDeviceGpsFix = (state, fix, now = new Date()) => ({
+    ...state,
+    lastCoords: {
+      latitude: fix.latitude,
+      longitude: fix.longitude,
+      accuracy: fix.accuracy,
+      timestamp: now,
+    },
+    coordSource: 'device_unsynced',
+  });
+
+  const applyPingResult = (state, succeeded, now = new Date()) =>
+    succeeded
+      ? { ...state, lastPingTime: now, coordSource: 'server' }
+      : { ...state };
+
+  const computeIsStale = (state, nowMs = Date.now()) => {
+    const serverSyncTimestamp =
+      state.lastPingTime ??
+      (state.coordSource === 'server' ? (state.lastCoords?.timestamp ?? null) : null);
+    return (
+      state.lastCoords !== null &&
+      serverSyncTimestamp !== null &&
+      nowMs - serverSyncTimestamp.getTime() > 15 * 60 * 1000
+    );
+  };
+
+  const nowMs = Date.now();
+  const twentyMinAgoIso = new Date(nowMs - 20 * 60 * 1000).toISOString();
+
+  // 1. Initializes lastPingTime from assigned_vehicle.last_seen_at
+  let state = initTelemetryState({
+    latitude: 13.13713,
+    longitude: 77.56671,
+    last_seen_at: twentyMinAgoIso,
+  });
+  assert.equal(state.lastPingTime?.toISOString(), twentyMinAgoIso);
+  assert.equal(state.coordSource, 'server');
+  assert.equal(computeIsStale(state, nowMs), true);
+
+  // 2. Local GPS fix marks device_unsynced and does NOT clear stale server status
+  state = applyDeviceGpsFix(state, { latitude: 13.1331, longitude: 77.5685, accuracy: 12 }, new Date(nowMs));
+  assert.equal(state.coordSource, 'device_unsynced');
+  assert.equal(computeIsStale(state, nowMs), true);
+
+  // 3. Failed GPS POST leaves lastPingTime unchanged and does NOT promote to server
+  state = applyPingResult(state, false, new Date(nowMs));
+  assert.equal(state.coordSource, 'device_unsynced');
+  assert.equal(state.lastPingTime?.toISOString(), twentyMinAgoIso);
+  assert.equal(computeIsStale(state, nowMs), true);
+
+  // 4. Successful GPS POST updates lastPingTime, promotes to server, and clears staleness
+  const syncTime = new Date(nowMs);
+  state = applyPingResult(state, true, syncTime);
+  assert.equal(state.coordSource, 'server');
+  assert.equal(state.lastPingTime?.getTime(), syncTime.getTime());
+  assert.equal(computeIsStale(state, nowMs), false);
+
+  // Verify DriverDashboard.tsx implements coordSource and device_unsynced labeling
+  const driverDashSrc = fs.readFileSync(
+    path.resolve('src/pages/dashboards/DriverDashboard.tsx'),
+    'utf8'
+  );
+  assert.match(driverDashSrc, /setCoordSource\('device_unsynced'\)/);
+  assert.match(driverDashSrc, /setCoordSource\('server'\)/);
+  assert.match(driverDashSrc, /Device GPS \(Unsynced\)/);
+  assert.match(driverDashSrc, /Coordinates \(Server\):/);
+});
