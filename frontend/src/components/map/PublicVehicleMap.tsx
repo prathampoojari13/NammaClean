@@ -30,6 +30,11 @@ import {
   buildPublicFallbackNearbyVehicles,
   synchronizeSelectedNearbyVehicle,
 } from '../../utils/nearbyTracking';
+import {
+  fetchRoadRoute,
+  formatTravelDuration,
+  type RoadRouteSuccess,
+} from '../../utils/roadRouting';
 import { Spinner } from '../ui/Spinner';
 import { hasCurrentVehicleSignal } from '../../utils/publicMapFreshness';
 import { BENGALURU_LOCALITIES, LocalityOption } from '../../utils/localities';
@@ -235,6 +240,7 @@ export const PublicVehicleMap: React.FC<PublicVehicleMapProps> = ({
   const pilotLayerRef = useRef<L.LayerGroup | null>(null);
   const complaintsLayerRef = useRef<L.LayerGroup | null>(null);
   const nearbyRouteLayerRef = useRef<L.LayerGroup | null>(null);
+  const navigationRouteLayerRef = useRef<L.LayerGroup | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   const selectedVehicleRef = useRef(selectedVehicle);
   const hasAutoSelectedVehicleRef = useRef(false);
@@ -284,9 +290,13 @@ export const PublicVehicleMap: React.FC<PublicVehicleMapProps> = ({
   const [nearbyNotice, setNearbyNotice] = useState<string | null>(null);
   const [hasQueriedNearby, setHasQueriedNearby] = useState(false);
   const [selectedNearbyVehicle, setSelectedNearbyVehicle] = useState<NearbyVehicleItem | null>(null);
+  const [navRoute, setNavRoute] = useState<RoadRouteSuccess | null>(null);
+  const [navRouteLoading, setNavRouteLoading] = useState(false);
+  const [navRouteError, setNavRouteError] = useState<string | null>(null);
   const isPickingLocationRef = useRef(isPickingLocation);
   const nearbyRadiusMRef = useRef(nearbyRadiusM);
   const nearbyAbortRef = useRef<AbortController | null>(null);
+  const navigationAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     isPickingLocationRef.current = isPickingLocation;
@@ -481,6 +491,7 @@ export const PublicVehicleMap: React.FC<PublicVehicleMapProps> = ({
     const markersLayer = L.layerGroup().addTo(map);
     const complaintsLayer = L.layerGroup().addTo(map);
     const nearbyRouteLayer = L.layerGroup().addTo(map);
+    const navigationRouteLayer = L.layerGroup().addTo(map);
 
     mapInstanceRef.current = map;
     routesLayerRef.current = routesLayer;
@@ -488,6 +499,7 @@ export const PublicVehicleMap: React.FC<PublicVehicleMapProps> = ({
     markersLayerRef.current = markersLayer;
     complaintsLayerRef.current = complaintsLayer;
     nearbyRouteLayerRef.current = nearbyRouteLayer;
+    navigationRouteLayerRef.current = navigationRouteLayer;
 
     // 1. Street layer with smooth buffer and viewport-idle rendering
     const streetLayer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
@@ -567,7 +579,9 @@ export const PublicVehicleMap: React.FC<PublicVehicleMapProps> = ({
       markersLayerRef.current = null;
       complaintsLayerRef.current = null;
       nearbyRouteLayerRef.current = null;
+      navigationRouteLayerRef.current = null;
       nearbyAbortRef.current?.abort();
+      navigationAbortRef.current?.abort();
     };
   }, []);
 
@@ -932,6 +946,12 @@ export const PublicVehicleMap: React.FC<PublicVehicleMapProps> = ({
           if (onVehicleSelect) {
             onVehicleSelect(vehicle);
           }
+          if (nearbyPanelOpen) {
+            const matchedNearby = nearbyVehicles.find((nv) => nv.vehicle_id === vehicle.id);
+            if (matchedNearby) {
+              setSelectedNearbyVehicle(matchedNearby);
+            }
+          }
         });
 
         if (isSelected) {
@@ -1051,6 +1071,97 @@ export const PublicVehicleMap: React.FC<PublicVehicleMapProps> = ({
       }
     }
   }, [nearbyPanelOpen, userLocation, nearbyRadiusM, nearbyVehicles, selectedNearbyVehicle]);
+
+  // Fetch and render real OSRM road-following navigation route from userLocation to selectedNearbyVehicle
+  useEffect(() => {
+    const map = mapInstanceRef.current;
+    const navLayer = navigationRouteLayerRef.current;
+    navigationAbortRef.current?.abort();
+    navLayer?.clearLayers();
+
+    if (
+      !nearbyPanelOpen ||
+      !selectedNearbyVehicle ||
+      !userLocation ||
+      !isValidMapCoordinate(userLocation.lat, userLocation.lng) ||
+      !isValidMapCoordinate(selectedNearbyVehicle.latitude, selectedNearbyVehicle.longitude)
+    ) {
+      setNavRoute(null);
+      setNavRouteLoading(false);
+      setNavRouteError(null);
+      return;
+    }
+
+    const controller = new AbortController();
+    navigationAbortRef.current = controller;
+    setNavRoute(null);
+    setNavRouteLoading(true);
+    setNavRouteError(null);
+
+    let active = true;
+
+    fetchRoadRoute({
+      fromLat: userLocation.lat,
+      fromLon: userLocation.lng,
+      toLat: selectedNearbyVehicle.latitude,
+      toLon: selectedNearbyVehicle.longitude,
+      signal: controller.signal,
+    }).then((result) => {
+      if (!active || controller.signal.aborted) return;
+      setNavRouteLoading(false);
+
+      if (result.status === 'ok') {
+        setNavRoute(result);
+        setNavRouteError(null);
+
+        if (navLayer && map) {
+          navLayer.clearLayers();
+          const casingLine = L.polyline(result.coordinatesLatLng, {
+            color: '#FFFFFF',
+            weight: 8,
+            opacity: 0.9,
+            lineCap: 'round',
+            lineJoin: 'round',
+          });
+          const roadLine = L.polyline(result.coordinatesLatLng, {
+            color: '#0284C7',
+            weight: 5,
+            opacity: 0.95,
+            lineCap: 'round',
+            lineJoin: 'round',
+          });
+          roadLine.bindPopup(
+            `<div style="font-family: inherit; font-size: 0.84rem; line-height: 1.4;">
+              <strong>Planned Driving Route</strong><br/>
+              To: ${escapeHtml(selectedNearbyVehicle.vehicle_label)}<br/>
+              Road distance: <strong>${escapeHtml(formatDistanceMeters(result.distanceMeters))}</strong> • Est. ${escapeHtml(formatTravelDuration(result.durationSeconds))}<br/>
+              <small style="color:#64748B;">Not the vehicle&apos;s assigned collection route</small>
+            </div>`
+          );
+          navLayer.addLayer(casingLine);
+          navLayer.addLayer(roadLine);
+
+          const routeBounds = L.latLngBounds([
+            [userLocation.lat, userLocation.lng],
+            [selectedNearbyVehicle.latitude, selectedNearbyVehicle.longitude],
+          ]);
+          result.coordinatesLatLng.forEach((pt) => routeBounds.extend(pt));
+          if (routeBounds.isValid()) {
+            map.fitBounds(routeBounds.pad(0.15), { maxZoom: 16 });
+          }
+        }
+      } else if (result.status !== 'aborted') {
+        setNavRoute(null);
+        setNavRouteError(result.message);
+      }
+    });
+
+    return () => {
+      active = false;
+      controller.abort();
+      navLayer?.clearLayers();
+    };
+  }, [nearbyPanelOpen, userLocation, selectedNearbyVehicle]);
 
   // Render Pilot Zone Boundary Highlight Layer
   useEffect(() => {
@@ -1743,13 +1854,26 @@ export const PublicVehicleMap: React.FC<PublicVehicleMapProps> = ({
               {!nearbyLoading && selectedNearbyVehicle && (
                 <div style={{ backgroundColor: '#F8FAFC', border: '1px solid #CBD5E1', borderRadius: '10px', padding: '0.85rem 1rem' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '0.5rem' }}>
-                    <button
-                      type="button"
-                      onClick={() => setSelectedNearbyVehicle(null)}
-                      style={{ background: 'none', border: '1px solid #CBD5E1', borderRadius: '6px', padding: '3px 9px', fontSize: '0.78rem', fontWeight: 700, color: '#183B2A', cursor: 'pointer' }}
-                    >
-                      ← Back to Nearby Vehicles
-                    </button>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedNearbyVehicle(null)}
+                        style={{ background: 'none', border: '1px solid #CBD5E1', borderRadius: '6px', padding: '3px 9px', fontSize: '0.78rem', fontWeight: 700, color: '#183B2A', cursor: 'pointer' }}
+                      >
+                        ← Back to Nearby Vehicles
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedNearbyVehicle(null);
+                          setNavRoute(null);
+                          setNavRouteError(null);
+                        }}
+                        style={{ background: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: '6px', padding: '3px 9px', fontSize: '0.76rem', fontWeight: 600, color: '#64748B', cursor: 'pointer' }}
+                      >
+                        Reset Selection
+                      </button>
+                    </div>
                     <span style={{ fontSize: '0.75rem', fontWeight: 700, color: selectedNearbyVehicle.gps_status === 'LIVE' ? '#15803D' : '#B45309' }}>
                       {selectedNearbyVehicle.gps_status}{selectedNearbyVehicle.is_simulated ? ' • Demo' : ''} • Updated {formatAgo(new Date(selectedNearbyVehicle.gps_updated_at))}
                     </span>
@@ -1758,24 +1882,45 @@ export const PublicVehicleMap: React.FC<PublicVehicleMapProps> = ({
                     {selectedNearbyVehicle.vehicle_label}
                   </div>
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '0.5rem', marginTop: '0.55rem', fontSize: '0.8rem', color: '#334155' }}>
-                    <div><strong>Distance to vehicle:</strong> {formatDistanceMeters(selectedNearbyVehicle.distance_m)}</div>
+                    <div><strong>Type:</strong> {formatStatus(selectedNearbyVehicle.vehicle_type)}</div>
+                    <div><strong>Straight-line distance:</strong> {formatDistanceMeters(selectedNearbyVehicle.distance_m)}</div>
                     <div><strong>Status:</strong> {selectedNearbyVehicle.duty_status === 'IDLE' ? 'Idle (not actively collecting)' : formatStatus(selectedNearbyVehicle.duty_status)}</div>
-                    <div><strong>Vehicle route assignment:</strong> No direct vehicle-to-route assignment recorded</div>
-                    <div><strong>Next stop:</strong> Unavailable</div>
-                    <div><strong>ETA:</strong> {selectedNearbyVehicle.eta_minutes != null ? `${selectedNearbyVehicle.eta_minutes} min` : 'ETA unavailable'}</div>
+                    <div><strong>GPS freshness:</strong> {selectedNearbyVehicle.gps_status === 'LIVE' ? 'Live' : 'Stale'}</div>
+                    <div>
+                      <strong>Road distance:</strong>{' '}
+                      {navRouteLoading
+                        ? 'Calculating…'
+                        : navRoute
+                          ? formatDistanceMeters(navRoute.distanceMeters)
+                          : 'Unavailable'}
+                    </div>
+                    <div>
+                      <strong>Est. driving time:</strong>{' '}
+                      {navRouteLoading
+                        ? 'Calculating…'
+                        : navRoute
+                          ? formatTravelDuration(navRoute.durationSeconds)
+                          : 'Unavailable'}
+                    </div>
                   </div>
-                  {selectedNearbyVehicle.ward_routes && selectedNearbyVehicle.ward_routes.length > 0 ? (
+                  {navRoute && (
+                    <div style={{ marginTop: '0.5rem', padding: '0.45rem 0.65rem', backgroundColor: '#EFF6FF', border: '1px solid #BFDBFE', borderRadius: '8px', fontSize: '0.76rem', color: '#1E40AF' }}>
+                      Planned road-following route shown in blue ({formatDistanceMeters(navRoute.distanceMeters)}, ~{formatTravelDuration(navRoute.durationSeconds)}). This navigation path is distinct from the vehicle&apos;s assigned collection route.
+                    </div>
+                  )}
+                  {navRouteError && !navRouteLoading && (
+                    <div style={{ marginTop: '0.5rem', padding: '0.45rem 0.65rem', backgroundColor: '#FFFBEB', border: '1px solid #FDE68A', borderRadius: '8px', fontSize: '0.76rem', color: '#92400E' }}>
+                      {navRouteError}
+                    </div>
+                  )}
+                  {selectedNearbyVehicle.ward_routes && selectedNearbyVehicle.ward_routes.length > 0 && (
                     <div style={{ marginTop: '0.55rem', fontSize: '0.78rem', color: '#334155' }}>
-                      <strong>Routes in this ward ({selectedNearbyVehicle.ward_name || 'Assigned ward'}):</strong>{' '}
+                      <strong>Published ward routes ({selectedNearbyVehicle.ward_name || 'Assigned ward'}):</strong>{' '}
                       {selectedNearbyVehicle.ward_routes.map((wr) => wr.route_code ? `${wr.name} (${wr.route_code})` : wr.name).join(', ')}
                       <div style={{ marginTop: '0.2rem', fontSize: '0.74rem', color: '#64748B' }}>
-                        Ward-level published routes are shown for reference and do not confirm which route this specific vehicle is following. Turn-by-turn road routing is unavailable.
+                        Ward-level published routes are shown for reference and do not confirm which collection route this specific vehicle is following.
                       </div>
                     </div>
-                  ) : (
-                    <p style={{ margin: '0.5rem 0 0', fontSize: '0.76rem', color: '#64748B' }}>
-                      No published route geometry is available for this vehicle or its ward. Straight-line distance is shown; turn-by-turn road routing is unavailable.
-                    </p>
                   )}
                 </div>
               )}
