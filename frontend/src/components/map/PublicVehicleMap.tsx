@@ -957,10 +957,10 @@ export const PublicVehicleMap: React.FC<PublicVehicleMapProps> = ({
       if (route.coordinates && route.coordinates.length > 0) {
         const latLngs: [number, number][] = route.coordinates.map(([lon, lat]) => [lat, lon]);
         const polyline = L.polyline(latLngs, {
-          color: route.is_simulated ? '#F59E0B' : '#1F9D4A',
-          weight: 5,
-          opacity: 0.95,
-          dashArray: route.is_simulated ? '10, 8' : undefined,
+          color: route.is_simulated ? '#047857' : '#1F9D4A',
+          weight: route.is_simulated ? 3 : 5,
+          opacity: route.is_simulated ? 0.55 : 0.95,
+          dashArray: route.is_simulated ? '6, 6' : undefined,
         });
         routesLayer.addLayer(polyline);
         latLngs.forEach((coord) => bounds.extend(coord));
@@ -1640,7 +1640,7 @@ export const PublicVehicleMap: React.FC<PublicVehicleMapProps> = ({
           />}
           {hasDemoRoutes && <LegendRow
             label="Demo route"
-            swatch={<span style={{ width: '22px', borderTop: '3px dashed #F59E0B', display: 'inline-block' }} />}
+            swatch={<span style={{ width: '22px', borderTop: '3px dashed #047857', display: 'inline-block' }} />}
           />}
           {!hasMapFeatures && <span className="nc-map-legend-empty">{legendEmptyMessage}</span>}
           <div className="nc-map-legend-subtitle">Signal status</div>

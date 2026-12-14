@@ -266,3 +266,12 @@ test('7. Change Vehicle dropdown selection, switching, reset, reselection, and e
   assert.equal(syncedEmpty.vehicle, null);
   assert.equal(syncedEmpty.removed, true);
 });
+
+test('8. Yellow route polyline is removed while preserving blue navigation route, green pilot boundary, and published routes', () => {
+  const mapSrc = fs.readFileSync(path.resolve('src/components/map/PublicVehicleMap.tsx'), 'utf8');
+  assert.doesNotMatch(mapSrc, /color:\s*route\.is_simulated\s*\?\s*'#F59E0B'/);
+  assert.doesNotMatch(mapSrc, /3px dashed #F59E0B/);
+  assert.match(mapSrc, /color:\s*route\.is_simulated\s*\?\s*'#047857'\s*:\s*'#1F9D4A'/);
+  assert.match(mapSrc, /color:\s*'#0284C7'/);
+  assert.match(mapSrc, /color:\s*'#059669'/);
+});
