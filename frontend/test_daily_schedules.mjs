@@ -57,6 +57,12 @@ test('dailySchedules API module exposes CRUD, lifecycle, availability, and /me h
 test('SupervisorDashboard wires Workforce Scheduling tab and panel', () => {
   assert.match(supervisorDashSource, /'daily-schedules'/);
   assert.match(supervisorDashSource, /DailyWorkforceSchedulingPanel/);
+  // Regression guard: onTabChange must not filter out 'daily-schedules' with a stale hardcoded list
+  assert.doesNotMatch(
+    supervisorDashSource,
+    /\['dashboard',\s*'vehicles',\s*'drivers',\s*'reports',\s*'workers',\s*'attendance',\s*'analytics'\]\.includes\(tab\)/
+  );
+  assert.match(supervisorDashSource, /validTabs\.includes\(tab as SupervisorTab\)/);
   assert.match(schedulingPanelSource, /Save Draft/);
   assert.match(schedulingPanelSource, /Save &amp; Publish/);
   assert.match(schedulingPanelSource, /Overnight shift/);

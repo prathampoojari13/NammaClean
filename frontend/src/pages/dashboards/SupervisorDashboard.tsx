@@ -789,7 +789,7 @@ export const SupervisorDashboard: React.FC = () => {
             navigate('/admin');
             return;
           }
-          if (['dashboard', 'vehicles', 'drivers', 'reports', 'workers', 'attendance', 'analytics'].includes(tab)) {
+          if (validTabs.includes(tab as SupervisorTab)) {
             const nextTab = tab as SupervisorTab;
             setActiveTab(nextTab);
             setSearchParams({ tab: nextTab });
