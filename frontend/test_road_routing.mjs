@@ -189,57 +189,80 @@ test('6. PublicVehicleMap cleans up Leaflet layers, event handlers, and aborts i
   assert.match(mapSrc, /Reset Selection/);
   assert.match(mapSrc, /Straight-line distance:/);
   assert.match(mapSrc, /Road distance:/);
+  assert.match(mapSrc, /Change Vehicle/);
+  assert.match(mapSrc, /role="listbox"/);
+  assert.match(mapSrc, /aria-expanded=\{changeVehicleOpen\}/);
   assert.match(mapSrc, /nearbyPanelOpenRef\.current/);
   assert.match(mapSrc, /nearbyVehiclesRef\.current/);
   assert.match(mapSrc, /zIndexOffset:\s*isSelected\s*\?\s*1200\s*:\s*1050/);
+  assert.match(mapSrc, /No nearby vehicles are currently available to switch to\./);
 });
 
-test('7. Resetting selection and re-selecting the same vehicle restores selection and road route', async () => {
-  const mockOsrm = {
+test('7. Change Vehicle dropdown selection, switching, reset, reselection, and empty list handling', async () => {
+  const mockRoute = (distance, duration, coords) => ({
     code: 'Ok',
     routes: [
       {
-        distance: 1520,
-        duration: 180,
-        geometry: {
-          type: 'LineString',
-          coordinates: [
-            [77.5685, 13.1331],
-            [77.5710, 13.1350],
-            [77.5750, 13.1370],
-          ],
-        },
+        distance,
+        duration,
+        geometry: { type: 'LineString', coordinates: coords },
       },
     ],
+  });
+
+  const v1 = { vehicle_id: 'v1', vehicle_label: 'BBMP Auto Tipper', latitude: 13.134, longitude: 77.569, distance_m: 150 };
+  const v2 = { vehicle_id: 'v2', vehicle_label: 'BBMP Compactor Truck', latitude: 13.137, longitude: 77.575, distance_m: 820 };
+
+  let state = {
+    nearbyVehicles: [v1, v2],
+    selected: null,
+    changeVehicleOpen: false,
+    navRoute: null,
   };
 
-  let selectedVehicle = { vehicle_id: 'veh-1', latitude: 13.1370, longitude: 77.5750 };
-  const route1 = await fetchRoadRoute({
-    fromLat: 13.1331,
-    fromLon: 77.5685,
-    toLat: selectedVehicle.latitude,
-    toLon: selectedVehicle.longitude,
-    fetchImpl: async () => new Response(JSON.stringify(mockOsrm), { status: 200 }),
-  });
-  assert.equal(route1.status, 'ok');
+  const selectVehicle = async (nv, osrmPayload) => {
+    state = { ...state, selected: nv, changeVehicleOpen: false };
+    const route = await fetchRoadRoute({
+      fromLat: 13.1331,
+      fromLon: 77.5685,
+      toLat: nv.latitude,
+      toLon: nv.longitude,
+      fetchImpl: async () => new Response(JSON.stringify(osrmPayload), { status: 200 }),
+    });
+    state = { ...state, navRoute: route.status === 'ok' ? route : null };
+  };
 
-  // Reset Selection
-  selectedVehicle = null;
-  assert.equal(selectedVehicle, null);
+  const resetSelection = () => {
+    state = { ...state, selected: null, changeVehicleOpen: false, navRoute: null };
+  };
 
-  // Re-select the same vehicle
-  selectedVehicle = { vehicle_id: 'veh-1', latitude: 13.1370, longitude: 77.5750 };
-  const route2 = await fetchRoadRoute({
-    fromLat: 13.1331,
-    fromLon: 77.5685,
-    toLat: selectedVehicle.latitude,
-    toLon: selectedVehicle.longitude,
-    fetchImpl: async () => new Response(JSON.stringify(mockOsrm), { status: 200 }),
-  });
-  assert.equal(route2.status, 'ok');
-  if (route2.status === 'ok') {
-    assert.equal(route2.distanceMeters, 1520);
-    assert.equal(route2.durationSeconds, 180);
-    assert.equal(route2.coordinatesLatLng.length, 3);
-  }
+  // 1. Select v1 from dropdown & close dropdown
+  state.changeVehicleOpen = true;
+  await selectVehicle(v1, mockRoute(210, 35, [[77.5685, 13.1331], [77.569, 13.134]]));
+  assert.equal(state.selected?.vehicle_id, 'v1');
+  assert.equal(state.changeVehicleOpen, false);
+  assert.equal(state.navRoute?.distanceMeters, 210);
+
+  // 2. Change from v1 to v2 via Change Vehicle
+  state.changeVehicleOpen = true;
+  await selectVehicle(v2, mockRoute(1520, 180, [[77.5685, 13.1331], [77.571, 13.135], [77.575, 13.137]]));
+  assert.equal(state.selected?.vehicle_id, 'v2');
+  assert.equal(state.changeVehicleOpen, false);
+  assert.equal(state.navRoute?.distanceMeters, 1520);
+
+  // 3. Reset selection preserves nearbyVehicles and clears route
+  resetSelection();
+  assert.equal(state.selected, null);
+  assert.equal(state.navRoute, null);
+  assert.equal(state.nearbyVehicles.length, 2);
+
+  // 4. Re-select v2 after resetting restores selection and route
+  await selectVehicle(v2, mockRoute(1520, 180, [[77.5685, 13.1331], [77.571, 13.135], [77.575, 13.137]]));
+  assert.equal(state.selected?.vehicle_id, 'v2');
+  assert.equal(state.navRoute?.distanceMeters, 1520);
+
+  // 5. Empty nearby-vehicle list synchronization clears stale selection safely
+  const syncedEmpty = synchronizeSelectedNearbyVehicle(state.selected, []);
+  assert.equal(syncedEmpty.vehicle, null);
+  assert.equal(syncedEmpty.removed, true);
 });

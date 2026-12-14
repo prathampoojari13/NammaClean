@@ -290,6 +290,7 @@ export const PublicVehicleMap: React.FC<PublicVehicleMapProps> = ({
   const [nearbyNotice, setNearbyNotice] = useState<string | null>(null);
   const [hasQueriedNearby, setHasQueriedNearby] = useState(false);
   const [selectedNearbyVehicle, setSelectedNearbyVehicle] = useState<NearbyVehicleItem | null>(null);
+  const [changeVehicleOpen, setChangeVehicleOpen] = useState(false);
   const [navRoute, setNavRoute] = useState<RoadRouteSuccess | null>(null);
   const [navRouteLoading, setNavRouteLoading] = useState(false);
   const [navRouteError, setNavRouteError] = useState<string | null>(null);
@@ -299,6 +300,7 @@ export const PublicVehicleMap: React.FC<PublicVehicleMapProps> = ({
   const nearbyRadiusMRef = useRef(nearbyRadiusM);
   const nearbyAbortRef = useRef<AbortController | null>(null);
   const navigationAbortRef = useRef<AbortController | null>(null);
+  const changeVehicleContainerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     isPickingLocationRef.current = isPickingLocation;
@@ -306,11 +308,56 @@ export const PublicVehicleMap: React.FC<PublicVehicleMapProps> = ({
 
   useEffect(() => {
     nearbyPanelOpenRef.current = nearbyPanelOpen;
+    if (!nearbyPanelOpen) {
+      setChangeVehicleOpen(false);
+    }
   }, [nearbyPanelOpen]);
 
   useEffect(() => {
     nearbyVehiclesRef.current = nearbyVehicles;
   }, [nearbyVehicles]);
+
+  useEffect(() => {
+    if (!changeVehicleOpen) return;
+    const onDocMouseDown = (event: MouseEvent) => {
+      if (
+        changeVehicleContainerRef.current &&
+        !changeVehicleContainerRef.current.contains(event.target as Node)
+      ) {
+        setChangeVehicleOpen(false);
+      }
+    };
+    const onDocKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setChangeVehicleOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocMouseDown);
+    document.addEventListener('keydown', onDocKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onDocMouseDown);
+      document.removeEventListener('keydown', onDocKeyDown);
+    };
+  }, [changeVehicleOpen]);
+
+  const handleSelectNearbyVehicle = useCallback(
+    (nv: NearbyVehicleItem) => {
+      setSelectedNearbyVehicle(nv);
+      setChangeVehicleOpen(false);
+      const matchedPublic = vehicles.find((v) => v.id === nv.vehicle_id);
+      if (matchedPublic && onVehicleSelect) {
+        onVehicleSelect(matchedPublic);
+      }
+    },
+    [vehicles, onVehicleSelect]
+  );
+
+  const handleResetNearbySelection = useCallback(() => {
+    setSelectedNearbyVehicle(null);
+    setChangeVehicleOpen(false);
+    setNavRoute(null);
+    setNavRouteError(null);
+  }, []);
 
   useEffect(() => {
     nearbyRadiusMRef.current = nearbyRadiusM;
@@ -960,6 +1007,7 @@ export const PublicVehicleMap: React.FC<PublicVehicleMapProps> = ({
             const matchedNearby = nearbyVehiclesRef.current.find((nv) => nv.vehicle_id === vehicle.id);
             if (matchedNearby) {
               setSelectedNearbyVehicle(matchedNearby);
+              setChangeVehicleOpen(false);
             }
           }
         });
@@ -1029,6 +1077,11 @@ export const PublicVehicleMap: React.FC<PublicVehicleMapProps> = ({
       });
       marker.on('click', () => {
         setSelectedNearbyVehicle(nv);
+        setChangeVehicleOpen(false);
+        const matchedPublic = vehicles.find((v) => v.id === nv.vehicle_id);
+        if (matchedPublic && onVehicleSelect) {
+          onVehicleSelect(matchedPublic);
+        }
       });
       marker.bindPopup(`
         <div style="font-family: inherit; font-size: 0.85rem; line-height: 1.4;">
@@ -1861,25 +1914,126 @@ export const PublicVehicleMap: React.FC<PublicVehicleMapProps> = ({
                 </div>
               )}
 
-              {!nearbyLoading && selectedNearbyVehicle && (
-                <div style={{ backgroundColor: '#F8FAFC', border: '1px solid #CBD5E1', borderRadius: '10px', padding: '0.85rem 1rem' }}>
+              {!nearbyLoading && selectedNearbyVehicle && (() => {
+                const selectedPublicVehicle = vehicles.find(
+                  (v) => v.id === selectedNearbyVehicle.vehicle_id
+                );
+                const selectedRegistration =
+                  (selectedNearbyVehicle as NearbyVehicleItem & { registration_number?: string | null })
+                    .registration_number ??
+                  selectedPublicVehicle?.registration_number ??
+                  null;
+
+                return (
+                <div style={{ backgroundColor: '#F8FAFC', border: '1px solid #CBD5E1', borderRadius: '10px', padding: '0.85rem 1rem', position: 'relative', zIndex: 1100 }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '0.5rem' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
                       <button
                         type="button"
-                        onClick={() => setSelectedNearbyVehicle(null)}
-                        style={{ background: 'none', border: '1px solid #CBD5E1', borderRadius: '6px', padding: '3px 9px', fontSize: '0.78rem', fontWeight: 700, color: '#183B2A', cursor: 'pointer' }}
+                        onClick={handleResetNearbySelection}
+                        aria-label="Back to nearby vehicles list"
+                        style={{ background: 'none', border: '1px solid #CBD5E1', borderRadius: '6px', padding: '4px 10px', fontSize: '0.78rem', fontWeight: 700, color: '#183B2A', cursor: 'pointer' }}
                       >
                         ← Back to Nearby Vehicles
                       </button>
+                      <div ref={changeVehicleContainerRef} style={{ position: 'relative' }}>
+                        <button
+                          type="button"
+                          onClick={() => setChangeVehicleOpen((prev) => !prev)}
+                          aria-expanded={changeVehicleOpen}
+                          aria-haspopup="listbox"
+                          aria-controls="nc-change-vehicle-listbox"
+                          aria-label="Change selected nearby vehicle"
+                          style={{
+                            background: changeVehicleOpen ? '#143D30' : '#1B4D3E',
+                            border: '1px solid #1B4D3E',
+                            borderRadius: '6px',
+                            padding: '4px 10px',
+                            fontSize: '0.78rem',
+                            fontWeight: 700,
+                            color: '#FFFFFF',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          Change Vehicle {changeVehicleOpen ? '▴' : '▾'}
+                        </button>
+                        {changeVehicleOpen && (
+                          <div
+                            id="nc-change-vehicle-listbox"
+                            role="listbox"
+                            aria-label="Available nearby vehicles"
+                            style={{
+                              position: 'absolute',
+                              top: 'calc(100% + 4px)',
+                              left: 0,
+                              minWidth: '270px',
+                              maxWidth: 'min(360px, 85vw)',
+                              maxHeight: '220px',
+                              overflowY: 'auto',
+                              backgroundColor: '#FFFFFF',
+                              border: '1px solid #CBD5E1',
+                              borderRadius: '8px',
+                              boxShadow: '0 10px 25px rgba(15, 23, 42, 0.16)',
+                              zIndex: 1300,
+                              padding: '0.35rem',
+                            }}
+                          >
+                            {nearbyVehicles.length === 0 ? (
+                              <div style={{ padding: '0.55rem 0.65rem', fontSize: '0.78rem', color: '#64748B' }}>
+                                No nearby vehicles are currently available to switch to.
+                              </div>
+                            ) : (
+                              nearbyVehicles.map((nv) => {
+                                const isCurrent = nv.vehicle_id === selectedNearbyVehicle.vehicle_id;
+                                const matchedPublic = vehicles.find((v) => v.id === nv.vehicle_id);
+                                const nvReg =
+                                  (nv as NearbyVehicleItem & { registration_number?: string | null })
+                                    .registration_number ??
+                                  matchedPublic?.registration_number ??
+                                  null;
+                                return (
+                                  <button
+                                    key={nv.vehicle_id}
+                                    type="button"
+                                    role="option"
+                                    aria-selected={isCurrent}
+                                    onClick={() => handleSelectNearbyVehicle(nv)}
+                                    style={{
+                                      display: 'flex',
+                                      flexDirection: 'column',
+                                      gap: '2px',
+                                      width: '100%',
+                                      textAlign: 'left',
+                                      padding: '0.45rem 0.6rem',
+                                      borderRadius: '6px',
+                                      border: isCurrent ? '1px solid #1B4D3E' : '1px solid transparent',
+                                      backgroundColor: isCurrent ? '#ECFDF5' : '#FFFFFF',
+                                      cursor: 'pointer',
+                                    }}
+                                  >
+                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', width: '100%' }}>
+                                      <span style={{ fontSize: '0.8rem', fontWeight: 700, color: '#183B2A' }}>
+                                        {nv.vehicle_label}{nvReg ? ` (${nvReg})` : ''}
+                                      </span>
+                                      <span style={{ fontSize: '0.75rem', fontWeight: 700, color: '#1D4ED8', flexShrink: 0 }}>
+                                        {formatDistanceMeters(nv.distance_m)}
+                                      </span>
+                                    </div>
+                                    <span style={{ fontSize: '0.72rem', color: '#475569' }}>
+                                      {nv.duty_status === 'IDLE' ? 'Idle' : formatStatus(nv.duty_status)} • {nv.gps_status}
+                                    </span>
+                                  </button>
+                                );
+                              })
+                            )}
+                          </div>
+                        )}
+                      </div>
                       <button
                         type="button"
-                        onClick={() => {
-                          setSelectedNearbyVehicle(null);
-                          setNavRoute(null);
-                          setNavRouteError(null);
-                        }}
-                        style={{ background: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: '6px', padding: '3px 9px', fontSize: '0.76rem', fontWeight: 600, color: '#64748B', cursor: 'pointer' }}
+                        onClick={handleResetNearbySelection}
+                        aria-label="Reset vehicle selection and navigation route"
+                        style={{ background: '#FFFFFF', border: '1px solid #CBD5E1', borderRadius: '6px', padding: '4px 10px', fontSize: '0.76rem', fontWeight: 600, color: '#475569', cursor: 'pointer' }}
                       >
                         Reset Selection
                       </button>
@@ -1889,7 +2043,7 @@ export const PublicVehicleMap: React.FC<PublicVehicleMapProps> = ({
                     </span>
                   </div>
                   <div style={{ fontWeight: 800, fontSize: '0.95rem', color: '#0F172A' }}>
-                    {selectedNearbyVehicle.vehicle_label}
+                    {selectedNearbyVehicle.vehicle_label}{selectedRegistration ? ` (${selectedRegistration})` : ''}
                   </div>
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '0.5rem', marginTop: '0.55rem', fontSize: '0.8rem', color: '#334155' }}>
                     <div><strong>Type:</strong> {formatStatus(selectedNearbyVehicle.vehicle_type)}</div>
@@ -1933,7 +2087,8 @@ export const PublicVehicleMap: React.FC<PublicVehicleMapProps> = ({
                     </div>
                   )}
                 </div>
-              )}
+                );
+              })()}
 
               {!nearbyLoading && !selectedNearbyVehicle && hasQueriedNearby && nearbyVehicles.length === 0 && !nearbyError && (
                 <div style={{ fontSize: '0.82rem', color: '#4B5563', padding: '0.4rem 0' }}>
@@ -1947,7 +2102,7 @@ export const PublicVehicleMap: React.FC<PublicVehicleMapProps> = ({
                     <button
                       key={nv.vehicle_id}
                       type="button"
-                      onClick={() => setSelectedNearbyVehicle(nv)}
+                      onClick={() => handleSelectNearbyVehicle(nv)}
                       style={{
                         textAlign: 'left',
                         padding: '0.7rem 0.85rem',
