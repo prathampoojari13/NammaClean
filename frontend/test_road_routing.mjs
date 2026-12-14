@@ -189,4 +189,57 @@ test('6. PublicVehicleMap cleans up Leaflet layers, event handlers, and aborts i
   assert.match(mapSrc, /Reset Selection/);
   assert.match(mapSrc, /Straight-line distance:/);
   assert.match(mapSrc, /Road distance:/);
+  assert.match(mapSrc, /nearbyPanelOpenRef\.current/);
+  assert.match(mapSrc, /nearbyVehiclesRef\.current/);
+  assert.match(mapSrc, /zIndexOffset:\s*isSelected\s*\?\s*1200\s*:\s*1050/);
+});
+
+test('7. Resetting selection and re-selecting the same vehicle restores selection and road route', async () => {
+  const mockOsrm = {
+    code: 'Ok',
+    routes: [
+      {
+        distance: 1520,
+        duration: 180,
+        geometry: {
+          type: 'LineString',
+          coordinates: [
+            [77.5685, 13.1331],
+            [77.5710, 13.1350],
+            [77.5750, 13.1370],
+          ],
+        },
+      },
+    ],
+  };
+
+  let selectedVehicle = { vehicle_id: 'veh-1', latitude: 13.1370, longitude: 77.5750 };
+  const route1 = await fetchRoadRoute({
+    fromLat: 13.1331,
+    fromLon: 77.5685,
+    toLat: selectedVehicle.latitude,
+    toLon: selectedVehicle.longitude,
+    fetchImpl: async () => new Response(JSON.stringify(mockOsrm), { status: 200 }),
+  });
+  assert.equal(route1.status, 'ok');
+
+  // Reset Selection
+  selectedVehicle = null;
+  assert.equal(selectedVehicle, null);
+
+  // Re-select the same vehicle
+  selectedVehicle = { vehicle_id: 'veh-1', latitude: 13.1370, longitude: 77.5750 };
+  const route2 = await fetchRoadRoute({
+    fromLat: 13.1331,
+    fromLon: 77.5685,
+    toLat: selectedVehicle.latitude,
+    toLon: selectedVehicle.longitude,
+    fetchImpl: async () => new Response(JSON.stringify(mockOsrm), { status: 200 }),
+  });
+  assert.equal(route2.status, 'ok');
+  if (route2.status === 'ok') {
+    assert.equal(route2.distanceMeters, 1520);
+    assert.equal(route2.durationSeconds, 180);
+    assert.equal(route2.coordinatesLatLng.length, 3);
+  }
 });

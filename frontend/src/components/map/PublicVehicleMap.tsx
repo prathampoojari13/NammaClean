@@ -294,6 +294,8 @@ export const PublicVehicleMap: React.FC<PublicVehicleMapProps> = ({
   const [navRouteLoading, setNavRouteLoading] = useState(false);
   const [navRouteError, setNavRouteError] = useState<string | null>(null);
   const isPickingLocationRef = useRef(isPickingLocation);
+  const nearbyPanelOpenRef = useRef(nearbyPanelOpen);
+  const nearbyVehiclesRef = useRef(nearbyVehicles);
   const nearbyRadiusMRef = useRef(nearbyRadiusM);
   const nearbyAbortRef = useRef<AbortController | null>(null);
   const navigationAbortRef = useRef<AbortController | null>(null);
@@ -301,6 +303,14 @@ export const PublicVehicleMap: React.FC<PublicVehicleMapProps> = ({
   useEffect(() => {
     isPickingLocationRef.current = isPickingLocation;
   }, [isPickingLocation]);
+
+  useEffect(() => {
+    nearbyPanelOpenRef.current = nearbyPanelOpen;
+  }, [nearbyPanelOpen]);
+
+  useEffect(() => {
+    nearbyVehiclesRef.current = nearbyVehicles;
+  }, [nearbyVehicles]);
 
   useEffect(() => {
     nearbyRadiusMRef.current = nearbyRadiusM;
@@ -946,8 +956,8 @@ export const PublicVehicleMap: React.FC<PublicVehicleMapProps> = ({
           if (onVehicleSelect) {
             onVehicleSelect(vehicle);
           }
-          if (nearbyPanelOpen) {
-            const matchedNearby = nearbyVehicles.find((nv) => nv.vehicle_id === vehicle.id);
+          if (nearbyPanelOpenRef.current) {
+            const matchedNearby = nearbyVehiclesRef.current.find((nv) => nv.vehicle_id === vehicle.id);
             if (matchedNearby) {
               setSelectedNearbyVehicle(matchedNearby);
             }
@@ -1015,7 +1025,7 @@ export const PublicVehicleMap: React.FC<PublicVehicleMapProps> = ({
       const isFresh = nv.gps_status === 'LIVE';
       const marker = L.marker([nv.latitude, nv.longitude], {
         icon: createVehicleIcon(nv.is_simulated, isFresh, isSelected),
-        zIndexOffset: isSelected ? 1200 : 500,
+        zIndexOffset: isSelected ? 1200 : 1050,
       });
       marker.on('click', () => {
         setSelectedNearbyVehicle(nv);
