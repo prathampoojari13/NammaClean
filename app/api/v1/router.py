@@ -18,6 +18,7 @@ from app.api.v1 import (
     notifications,
     supervisor,
     worker,
+    daily_schedules,
 )
 
 api_router = APIRouter()
@@ -75,3 +76,6 @@ api_router.include_router(supervisor.router)
 
 # Include sanitation worker personal schedules, routes, and history routes
 api_router.include_router(worker.router)
+
+# Include daily workforce scheduling routes
+api_router.include_router(daily_schedules.router)

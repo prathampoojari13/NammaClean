@@ -104,6 +104,7 @@ class AttendanceQrCheckInResponse(BaseModel):
     distance_meters: float = Field(..., description="Calculated Haversine distance in meters to muster point.")
     is_within_geofence: bool = Field(..., description="Whether worker coordinates were within geofence radius.")
     exception_reason: Optional[str] = Field(default=None, description="Reason if flagged as EXCEPTION_PENDING.")
+    daily_schedule_id: Optional[uuid.UUID] = Field(default=None, description="Linked daily work schedule UUID if applicable.")
     message: str = Field(..., description="Human-readable result summary.")
 
 
@@ -168,6 +169,7 @@ class AttendanceCheckOutResponse(BaseModel):
     is_within_geofence: bool = Field(..., description="Whether check-out coordinates were within geofence radius.")
     duration_minutes: Optional[int] = Field(default=None, description="Total shift duration in minutes.")
     exception_reason: Optional[str] = Field(default=None, description="Reason if flagged as EXCEPTION_PENDING.")
+    daily_schedule_id: Optional[uuid.UUID] = Field(default=None, description="Linked daily work schedule UUID if applicable.")
     message: str = Field(..., description="Human-readable result summary.")
 
 

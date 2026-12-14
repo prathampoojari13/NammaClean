@@ -1,0 +1,72 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const dailyApiSource = fs.readFileSync(
+  path.join(__dirname, 'src/api/dailySchedules.ts'),
+  'utf8'
+);
+const schedulingPanelSource = fs.readFileSync(
+  path.join(__dirname, 'src/components/dashboard/DailyWorkforceSchedulingPanel.tsx'),
+  'utf8'
+);
+const myScheduleCardSource = fs.readFileSync(
+  path.join(__dirname, 'src/components/dashboard/MyDailyScheduleCard.tsx'),
+  'utf8'
+);
+const supervisorDashSource = fs.readFileSync(
+  path.join(__dirname, 'src/pages/dashboards/SupervisorDashboard.tsx'),
+  'utf8'
+);
+const driverDashSource = fs.readFileSync(
+  path.join(__dirname, 'src/pages/dashboards/DriverDashboard.tsx'),
+  'utf8'
+);
+const workerDashSource = fs.readFileSync(
+  path.join(__dirname, 'src/pages/dashboards/WorkerDashboard.tsx'),
+  'utf8'
+);
+const sidebarSource = fs.readFileSync(
+  path.join(__dirname, 'src/components/layout/CitizenSidebar.tsx'),
+  'utf8'
+);
+
+test('dailySchedules API module exposes CRUD, lifecycle, availability, and /me helpers', () => {
+  for (const fn of [
+    'fetchDailySchedules',
+    'fetchMyDailySchedules',
+    'fetchDailyScheduleAvailability',
+    'createDailySchedule',
+    'updateDailySchedule',
+    'publishDailySchedule',
+    'startDailySchedule',
+    'completeDailySchedule',
+    'cancelDailySchedule',
+  ]) {
+    assert.match(dailyApiSource, new RegExp(`export async function ${fn}\\(`));
+  }
+  assert.match(dailyApiSource, /\/daily-schedules\/me/);
+  assert.match(dailyApiSource, /\/daily-schedules\/availability/);
+});
+
+test('SupervisorDashboard wires Workforce Scheduling tab and panel', () => {
+  assert.match(supervisorDashSource, /'daily-schedules'/);
+  assert.match(supervisorDashSource, /DailyWorkforceSchedulingPanel/);
+  assert.match(schedulingPanelSource, /Save Draft/);
+  assert.match(schedulingPanelSource, /Save &amp; Publish/);
+  assert.match(schedulingPanelSource, /Overnight shift/);
+});
+
+test('DriverDashboard, WorkerDashboard, and CitizenSidebar wire My Work Schedule', () => {
+  assert.match(sidebarSource, /id:\s*'schedule',\s*label:\s*'My Work Schedule'/);
+  assert.match(sidebarSource, /id:\s*'daily-schedules',\s*label:\s*'Workforce Scheduling'/);
+  assert.match(driverDashSource, /activeTab === 'schedule'/);
+  assert.match(driverDashSource, /MyDailyScheduleCard/);
+  assert.match(workerDashSource, /MyDailyScheduleCard/);
+  assert.match(myScheduleCardSource, /fetchMyDailySchedules/);
+});

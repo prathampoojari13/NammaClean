@@ -6,6 +6,7 @@ from app.models.enums import (
     VehicleType,
     DumpingReportStatus,
     AttendanceStatus,
+    DailyScheduleStatus,
 )
 from app.models.user import User, normalize_email
 from app.models.ward import Ward, UserWardAssignment
@@ -15,7 +16,12 @@ from app.models.route import CollectionRoute, RouteStop
 from app.models.dumping_report import DumpingReport, ReportEvidence
 from app.models.attendance import MusterPoint, AttendanceRecord, AttendanceQrToken
 from app.models.notification import Notification
-from app.models.schedule import WorkerSchedule, ScheduleOverride
+from app.models.schedule import (
+    WorkerSchedule,
+    ScheduleOverride,
+    DailyWorkSchedule,
+    DailyScheduleWorker,
+)
 from app.models.refresh_token import RefreshToken
 
 
@@ -27,6 +33,7 @@ __all__ = [
     "VehicleType",
     "DumpingReportStatus",
     "AttendanceStatus",
+    "DailyScheduleStatus",
     "User",
     "normalize_email",
     "Ward",
@@ -44,6 +51,8 @@ __all__ = [
     "Notification",
     "WorkerSchedule",
     "ScheduleOverride",
+    "DailyWorkSchedule",
+    "DailyScheduleWorker",
     "RefreshToken",
 ]
 

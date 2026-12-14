@@ -26,6 +26,7 @@ import { CitizenHeader } from '../../components/layout/CitizenHeader';
 import { CitizenBanner } from '../../components/dashboard/CitizenBanner';
 import { PublicVehicleMap } from '../../components/map/PublicVehicleMap';
 import { VehicleDetailsPanel } from '../../components/dashboard/VehicleDetailsPanel';
+import { DailyWorkforceSchedulingPanel } from '../../components/dashboard/DailyWorkforceSchedulingPanel';
 import { Button } from '../../components/ui/Button';
 import { Alert } from '../../components/ui/Alert';
 import { Spinner } from '../../components/ui/Spinner';
@@ -141,13 +142,13 @@ const QrCodeDisplay: React.FC<{ token: string; size?: number }> = ({ token, size
   );
 };
 
-export type SupervisorTab = 'dashboard' | 'vehicles' | 'drivers' | 'reports' | 'workers' | 'attendance' | 'analytics';
+export type SupervisorTab = 'dashboard' | 'vehicles' | 'drivers' | 'reports' | 'workers' | 'daily-schedules' | 'attendance' | 'analytics';
 
 export const SupervisorDashboard: React.FC = () => {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const urlTab = searchParams.get('tab') as SupervisorTab | null;
-  const validTabs: SupervisorTab[] = ['dashboard', 'vehicles', 'drivers', 'reports', 'workers', 'attendance', 'analytics'];
+  const validTabs: SupervisorTab[] = ['dashboard', 'vehicles', 'drivers', 'reports', 'workers', 'daily-schedules', 'attendance', 'analytics'];
 
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [isLoadingUser, setIsLoadingUser] = useState(true);
@@ -2675,6 +2676,14 @@ export const SupervisorDashboard: React.FC = () => {
                 </div>
               )}
             </div>
+          )}
+
+          {/* TAB: DAILY WORKFORCE SCHEDULING */}
+          {activeTab === 'daily-schedules' && (
+            <DailyWorkforceSchedulingPanel
+              wardId={selectedWardId}
+              wardName={wardDisplayName}
+            />
           )}
 
           {/* TAB: WORKER ATTENDANCE HUB */}

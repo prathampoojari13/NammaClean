@@ -355,6 +355,7 @@ async def record_check_in(
     accuracy_meters: Optional[float] = None,
     schedule_id: Optional[uuid.UUID] = None,
     additional_exception: Optional[str] = None,
+    daily_schedule_id: Optional[uuid.UUID] = None,
 ) -> AttendanceRecord:
     """
     Records an attendance check-in for an eligible sanitation worker.
@@ -404,6 +405,7 @@ async def record_check_in(
         ward_id=ward_id,
         muster_point_id=muster_point.id,
         schedule_id=schedule_id,
+        daily_schedule_id=daily_schedule_id,
         attendance_date=attendance_date,
         check_in_at=check_in_at,
         check_in_location=point_geom,

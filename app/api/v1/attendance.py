@@ -32,7 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import require_roles, verify_ward_access
 from app.core.database import get_db
 from app.core.config import settings
-from app.models.enums import UserRole, AttendanceStatus, VehicleStatus
+from app.models.enums import UserRole, AttendanceStatus, VehicleStatus, DailyScheduleStatus
 from app.models.user import User
 from app.models.attendance import AttendanceRecord
 from app.models.vehicle import Vehicle
@@ -48,6 +48,7 @@ from app.schemas.attendance import (
     AttendanceReviewRequest,
     AttendanceReviewResponse,
 )
+from app.services.daily_schedule_service import resolve_applicable_daily_schedule
 from app.services.attendance_service import (
     generate_qr_token,
     redeem_qr_attendance,
@@ -209,6 +210,7 @@ async def qr_check_in(
             distance_meters=distance,
             is_within_geofence=is_within,
             exception_reason=record.exception_reason,
+            daily_schedule_id=record.daily_schedule_id,
             message=msg,
         )
     except InvalidQrTokenError as exc:
@@ -365,6 +367,7 @@ async def check_out(
             is_within_geofence=is_within,
             duration_minutes=record.duration_minutes,
             exception_reason=record.exception_reason,
+            daily_schedule_id=record.daily_schedule_id,
             message=msg,
         )
     except AttendanceNotFoundError as exc:
@@ -616,6 +619,7 @@ async def review_attendance(
 # --- Email OTP Attendance Endpoints & Today's Attendance ---
 
 from app.services.otp_service import otp_manager
+from app.services.daily_schedule_service import resolve_applicable_daily_schedule
 from app.services.attendance_service import (
     calculate_haversine_distance_meters,
     extract_point_coordinates,
@@ -859,6 +863,9 @@ async def otp_check_in(
     ward_id = payload.ward_id
     muster_point_id = payload.muster_point_id
 
+    today = get_kolkata_today()
+    daily_sched = await resolve_applicable_daily_schedule(db, current_user.id, today)
+
     if ward_id is None or muster_point_id is None:
         # Find worker's active ward assignment
         stmt_assign = select(UserWardAssignment).where(
@@ -870,6 +877,25 @@ async def otp_check_in(
 
         if assign is not None:
             ward_id = ward_id or assign.ward_id
+        elif daily_sched is not None and ward_id is None:
+            ward_id = daily_sched.ward_id
+
+        if (
+            ward_id is not None
+            and muster_point_id is None
+            and daily_sched is not None
+            and daily_sched.ward_id == ward_id
+            and daily_sched.muster_point_id is not None
+        ):
+            stmt_sched_mp = select(MusterPoint).where(
+                MusterPoint.id == daily_sched.muster_point_id,
+                MusterPoint.ward_id == ward_id,
+                MusterPoint.is_active.is_(True),
+            )
+            res_sched_mp = await db.execute(stmt_sched_mp)
+            sched_mp = res_sched_mp.scalars().first()
+            if sched_mp is not None:
+                muster_point_id = sched_mp.id
 
         if ward_id is not None and muster_point_id is None:
             stmt_mp = (
@@ -892,7 +918,6 @@ async def otp_check_in(
         )
 
     # 2b. Check schedule and attendance window
-    today = get_kolkata_today()
     resolved_sched = await get_resolved_worker_schedule(db, current_user.id, today)
     schedule_id = None
     additional_exception = None
@@ -914,6 +939,11 @@ async def otp_check_in(
 
     # 3. Record attendance using authoritative core service
     try:
+        linked_daily_sched = (
+            daily_sched
+            if (daily_sched is not None and daily_sched.ward_id == ward_id)
+            else None
+        )
         record = await record_check_in(
             session=db,
             worker_id=current_user.id,
@@ -925,7 +955,11 @@ async def otp_check_in(
             accuracy_meters=payload.accuracy_meters,
             schedule_id=schedule_id,
             additional_exception=additional_exception,
+            daily_schedule_id=linked_daily_sched.id if linked_daily_sched is not None else None,
         )
+        if linked_daily_sched is not None and linked_daily_sched.status == DailyScheduleStatus.PUBLISHED.value:
+            linked_daily_sched.status = DailyScheduleStatus.IN_PROGRESS.value
+            linked_daily_sched.started_at = utc_now()
         await db.commit()
         await db.refresh(record)
 
@@ -986,6 +1020,7 @@ async def otp_check_in(
             distance_meters=record.check_in_distance_meters,
             is_within_geofence=is_within,
             exception_reason=record.exception_reason,
+            daily_schedule_id=record.daily_schedule_id,
             message=msg,
         )
     except DuplicateAttendanceError as exc:

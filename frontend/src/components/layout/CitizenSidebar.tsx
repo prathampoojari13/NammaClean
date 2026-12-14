@@ -42,6 +42,7 @@ export const CitizenSidebar: React.FC<CitizenSidebarProps> = ({
       case 'driver':
         return [
           { id: 'dashboard', label: 'Duty & Status', icon: LayoutDashboard, path: '/driver' },
+          { id: 'schedule', label: 'My Work Schedule', icon: CalendarCheck, path: '/driver' },
           { id: 'tracking', label: 'Live GPS', icon: Navigation, path: '/driver' },
           { id: 'vehicle', label: 'Vehicle Info', icon: Truck, path: '/driver' },
           { id: 'attendance', label: 'Attendance', icon: CalendarCheck, path: '/driver' },
@@ -63,6 +64,7 @@ export const CitizenSidebar: React.FC<CitizenSidebarProps> = ({
           { id: 'vehicles', label: 'Fleet Telemetry', icon: Truck, path: '/supervisor' },
           { id: 'drivers', label: 'Driver Management', icon: Users, path: '/supervisor' },
           { id: 'workers', label: 'Worker Management', icon: UserCheck, path: '/supervisor' },
+          { id: 'daily-schedules', label: 'Workforce Scheduling', icon: ClipboardList, path: '/supervisor' },
           { id: 'attendance', label: 'Worker Attendance', icon: CalendarCheck, path: '/supervisor' },
           { id: 'reports', label: 'Citizen Reports', icon: FileText, path: '/supervisor' },
         ];
@@ -72,6 +74,7 @@ export const CitizenSidebar: React.FC<CitizenSidebarProps> = ({
           { id: 'vehicles', label: 'Vehicle Monitoring', icon: Truck, path: '/supervisor' },
           { id: 'drivers', label: 'Driver Management', icon: Users, path: '/supervisor' },
           { id: 'workers', label: 'Worker Management', icon: UserCheck, path: '/supervisor' },
+          { id: 'daily-schedules', label: 'Workforce Scheduling', icon: ClipboardList, path: '/supervisor' },
           { id: 'attendance', label: 'Worker Attendance', icon: CalendarCheck, path: '/supervisor' },
           { id: 'analytics', label: 'Operations Roster', icon: BarChart3, path: '/supervisor' },
           { id: 'reports', label: 'Citizen Reports', icon: FileText, path: '/supervisor' },

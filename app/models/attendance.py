@@ -214,6 +214,12 @@ class AttendanceRecord(Base):
         nullable=True,
         index=True,
     )
+    daily_schedule_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("daily_work_schedules.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     duration_minutes: Mapped[Optional[int]] = mapped_column(
         Integer,
         nullable=True,
@@ -269,6 +275,8 @@ class AttendanceRecord(Base):
     __table_args__ = (
         # 1. At most one attendance record per worker per attendance date
         UniqueConstraint("worker_id", "attendance_date", name="uq_worker_daily_attendance"),
+        # 1b. At most one attendance record per worker per daily schedule
+        UniqueConstraint("worker_id", "daily_schedule_id", name="uq_attendance_worker_daily_schedule"),
         # 2. Check constraint on valid status
         CheckConstraint(
             "status IN ('PRESENT', 'ABSENT', 'HALF_DAY', 'EXCEPTION_PENDING', 'REJECTED')",

@@ -82,4 +82,15 @@ class AttendanceStatus(str, Enum):
     REJECTED = "REJECTED"
 
 
+class DailyScheduleStatus(str, Enum):
+    """
+    Controlled lifecycle status for date-specific daily workforce schedules.
+    """
+    DRAFT = "DRAFT"
+    PUBLISHED = "PUBLISHED"
+    IN_PROGRESS = "IN_PROGRESS"
+    COMPLETED = "COMPLETED"
+    CANCELLED = "CANCELLED"
+
+
 

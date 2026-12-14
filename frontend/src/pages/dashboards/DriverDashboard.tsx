@@ -20,6 +20,7 @@ import 'leaflet/dist/leaflet.css';
 import { CitizenSidebar } from '../../components/layout/CitizenSidebar';
 import { CitizenHeader } from '../../components/layout/CitizenHeader';
 import { CitizenBanner } from '../../components/dashboard/CitizenBanner';
+import { MyDailyScheduleCard } from '../../components/dashboard/MyDailyScheduleCard';
 import { Button } from '../../components/ui/Button';
 import { Alert } from '../../components/ui/Alert';
 import { Spinner } from '../../components/ui/Spinner';
@@ -48,7 +49,7 @@ import type {
 } from '../../types';
 import '../../styles/citizen-dashboard.css';
 
-export type DriverTab = 'dashboard' | 'tracking' | 'vehicle' | 'attendance' | 'profile';
+export type DriverTab = 'dashboard' | 'schedule' | 'tracking' | 'vehicle' | 'attendance' | 'profile';
 
 interface RecentLog {
   id: string;
@@ -1594,6 +1595,11 @@ export const DriverDashboard: React.FC = () => {
                   </div>
                 </div>
               </div>
+            )}
+
+            {/* TAB: MY WORK SCHEDULE */}
+            {activeTab === 'schedule' && (
+              <MyDailyScheduleCard title="My Daily Work Schedules" />
             )}
 
             {/* TAB 2: LIVE GPS TELEMETRY DEEP-DIVE */}

@@ -21,6 +21,7 @@ import { CitizenSidebar } from '../../components/layout/CitizenSidebar';
 import { CitizenHeader } from '../../components/layout/CitizenHeader';
 import { CitizenBanner } from '../../components/dashboard/CitizenBanner';
 import { PublicVehicleMap } from '../../components/map/PublicVehicleMap';
+import { MyDailyScheduleCard } from '../../components/dashboard/MyDailyScheduleCard';
 import { Button } from '../../components/ui/Button';
 import { Alert } from '../../components/ui/Alert';
 import { Spinner } from '../../components/ui/Spinner';
@@ -1006,6 +1007,7 @@ export const WorkerDashboard: React.FC = () => {
               {/* TAB 2: MY SCHEDULE */}
               {activeTab === 'schedule' && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
+                  <MyDailyScheduleCard title="Assigned Daily Work Schedules" />
                   <div
                     style={{
                       backgroundColor: '#FFFFFF',

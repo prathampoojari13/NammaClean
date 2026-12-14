@@ -172,7 +172,7 @@ test('8. Driver sidebar and dashboard expose Attendance OTP workflow tab', () =>
   );
 
   assert.match(sidebarSrc, /id:\s*'attendance',\s*label:\s*'Attendance'/);
-  assert.match(driverDashSrc, /export type DriverTab\s*=\s*'dashboard'\s*\|\s*'tracking'\s*\|\s*'vehicle'\s*\|\s*'attendance'\s*\|\s*'profile'/);
+  assert.match(driverDashSrc, /export type DriverTab\s*=\s*'dashboard'\s*\|\s*'schedule'\s*\|\s*'tracking'\s*\|\s*'vehicle'\s*\|\s*'attendance'\s*\|\s*'profile'/);
   assert.match(driverDashSrc, /requestAttendanceOtp/);
   assert.match(driverDashSrc, /verifyAttendanceOtp/);
   assert.match(driverDashSrc, /submitOtpAttendance/);
