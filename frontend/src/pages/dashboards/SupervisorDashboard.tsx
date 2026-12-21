@@ -162,8 +162,8 @@ export const SupervisorDashboard: React.FC = () => {
       setActiveTab(tabParam);
     }
   }, [searchParams, activeTab]);
-  const [selectedWardId, setSelectedWardId] = useState<string>('44444444-4444-4444-4444-444444440004');
-  const [wardDisplayName, setWardDisplayName] = useState<string>('Ward 4 - Yelahanka Satellite Town');
+  const [selectedWardId, setSelectedWardId] = useState<string>('');
+  const [wardDisplayName, setWardDisplayName] = useState<string>('');
   const [musterPoints, setMusterPoints] = useState<MusterPoint[]>([]);
   const [selectedMusterId, setSelectedMusterId] = useState<string>('');
 
@@ -272,15 +272,26 @@ export const SupervisorDashboard: React.FC = () => {
       setCurrentUser(user);
       if (user.ward_id) {
         setSelectedWardId(user.ward_id);
-      }
-      if (user.locality) {
-        setWardDisplayName(user.locality);
-      } else if (user.ward_id) {
+        if (user.locality) {
+          setWardDisplayName(user.locality);
+        } else {
+          fetchWardsForSelection()
+            .then((wards) => {
+              const found = wards.find((w) => w.id === user.ward_id);
+              if (found) {
+                setWardDisplayName(found.name);
+              }
+            })
+            .catch(() => {});
+        }
+      } else {
         fetchWardsForSelection()
           .then((wards) => {
-            const found = wards.find((w) => w.id === user.ward_id);
-            if (found) {
-              setWardDisplayName(found.name);
+            if (wards.length > 0) {
+              setSelectedWardId(wards[0].id);
+              setWardDisplayName(user.locality || wards[0].name);
+            } else if (user.locality) {
+              setWardDisplayName(user.locality);
             }
           })
           .catch(() => {});

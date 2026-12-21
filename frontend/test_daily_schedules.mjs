@@ -66,6 +66,12 @@ test('SupervisorDashboard wires Workforce Scheduling tab and panel', () => {
   assert.match(schedulingPanelSource, /Save Draft/);
   assert.match(schedulingPanelSource, /Save &amp; Publish/);
   assert.match(schedulingPanelSource, /Overnight shift/);
+  // Regression guard: SupervisorDashboard must not fire 404 requests with a hardcoded fake ward UUID
+  assert.doesNotMatch(
+    supervisorDashSource,
+    /useState<string>\('44444444-4444-4444-4444-444444440004'\)/
+  );
+  assert.match(supervisorDashSource, /fetchWardsForSelection\(\)/);
 });
 
 test('DriverDashboard, WorkerDashboard, and CitizenSidebar wire My Work Schedule', () => {
