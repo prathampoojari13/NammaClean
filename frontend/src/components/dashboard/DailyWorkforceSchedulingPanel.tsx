@@ -546,20 +546,37 @@ export const DailyWorkforceSchedulingPanel: React.FC<DailyWorkforceSchedulingPan
         <div
           ref={formRef}
           role="region"
-          aria-label={editingScheduleId ? 'Edit Daily Work Schedule' : 'Create Daily Work Schedule'}
+          aria-label={
+            editingScheduleId
+              ? editScope === 'recurring'
+                ? 'Edit Recurring Schedule'
+                : 'Edit Shift'
+              : 'Create Daily Work Schedule'
+          }
           style={{
             backgroundColor: '#FFFFFF',
             borderRadius: '16px',
             padding: '1.5rem',
-            border: '2px solid #1B4D3E',
-            boxShadow: '0 6px 20px rgba(27, 77, 62, 0.08)',
+            border: editingScheduleId && editScope === 'recurring'
+              ? '2px solid #6D28D9'
+              : '2px solid #1B4D3E',
+            boxShadow: editingScheduleId && editScope === 'recurring'
+              ? '0 6px 20px rgba(109, 40, 217, 0.12)'
+              : '0 6px 20px rgba(27, 77, 62, 0.08)',
           }}
         >
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
-            <h3 style={{ margin: 0, fontSize: '1.1rem', fontWeight: 750, color: '#183B2A' }}>
+            <h3
+              style={{
+                margin: 0,
+                fontSize: '1.1rem',
+                fontWeight: 750,
+                color: editingScheduleId && editScope === 'recurring' ? '#5B21B6' : '#183B2A',
+              }}
+            >
               {editingScheduleId
                 ? editScope === 'recurring'
-                  ? `Edit Recurring Schedule (${editingSchedule?.status.replace('_', ' ') || 'TEMPLATE'})`
+                  ? 'Edit Recurring Schedule'
                   : `Edit Shift (${editingSchedule?.status.replace('_', ' ') || 'DRAFT'})`
                 : 'Create Daily Work Schedule'}
             </h3>
@@ -581,14 +598,15 @@ export const DailyWorkforceSchedulingPanel: React.FC<DailyWorkforceSchedulingPan
 
           {editingSchedule && editScope === 'recurring' && (
             <div style={{ marginBottom: '1rem', padding: '0.7rem 0.9rem', borderRadius: '10px', backgroundColor: '#F5F3FF', border: '1px solid #DDD6FE', color: '#5B21B6', fontSize: '0.82rem' }}>
-              Editing recurring schedule template. Completed historical shifts and linked attendance records are never modified.
+              <strong>Recurring Template ({editingSchedule.work_date} &bull; {editingSchedule.status.replace('_', ' ')}):</strong>{' '}
+              Updating this template sets defaults for future generated shifts. Completed historical shifts, in-progress shifts, cancelled shifts, and linked attendance records are never modified.
               <label style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', marginTop: '0.45rem', fontWeight: 700, cursor: 'pointer' }}>
                 <input
                   type="checkbox"
                   checked={applyToFuture}
                   onChange={(e) => setApplyToFuture(e.target.checked)}
                 />
-                Apply changes to eligible future DRAFT/PUBLISHED occurrences (skips conflicts &amp; attendance-linked shifts)
+                Apply changes to eligible future shifts (DRAFT/PUBLISHED without attendance or conflicts)
               </label>
             </div>
           )}
@@ -809,7 +827,8 @@ export const DailyWorkforceSchedulingPanel: React.FC<DailyWorkforceSchedulingPan
             )}
           </div>
 
-          <div style={{ marginTop: '1rem', padding: '0.85rem 1rem', borderRadius: '12px', backgroundColor: '#F8FAFC', border: '1px solid #E2E8F0' }}>
+          {(!editingScheduleId || editScope === 'recurring') && (
+          <div style={{ marginTop: '1rem', padding: '0.85rem 1rem', borderRadius: '12px', backgroundColor: editScope === 'recurring' ? '#F5F3FF' : '#F8FAFC', border: editScope === 'recurring' ? '1px solid #DDD6FE' : '1px solid #E2E8F0' }}>
             <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.86rem', fontWeight: 700, color: '#183B2A', cursor: 'pointer' }}>
               <input
                 type="checkbox"
@@ -880,6 +899,7 @@ export const DailyWorkforceSchedulingPanel: React.FC<DailyWorkforceSchedulingPan
               </div>
             )}
           </div>
+          )}
 
           <div style={{ marginTop: '1rem' }}>
             <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: '#334155', marginBottom: '0.35rem' }}>
@@ -901,10 +921,22 @@ export const DailyWorkforceSchedulingPanel: React.FC<DailyWorkforceSchedulingPan
             </Button>
             {editingScheduleId ? (
               <>
-                <Button onClick={() => handleSave(false)} disabled={isSubmitting}>
-                  {isSubmitting ? 'Saving...' : 'Save Changes'}
+                <Button
+                  onClick={() => handleSave(false)}
+                  disabled={isSubmitting}
+                  style={
+                    editScope === 'recurring'
+                      ? { backgroundColor: '#6D28D9', borderColor: '#6D28D9', color: '#FFFFFF' }
+                      : undefined
+                  }
+                >
+                  {isSubmitting
+                    ? 'Saving...'
+                    : editScope === 'recurring'
+                      ? 'Save Recurring Schedule'
+                      : 'Save Changes'}
                 </Button>
-                {editingSchedule?.status === 'DRAFT' && (
+                {editScope === 'single' && editingSchedule?.status === 'DRAFT' && (
                   <Button onClick={() => handleSave(true)} disabled={isSubmitting}>
                     <Send size={15} />
                     Save &amp; Publish
@@ -1052,11 +1084,28 @@ export const DailyWorkforceSchedulingPanel: React.FC<DailyWorkforceSchedulingPan
                         Complete
                       </Button>
                     )}
-                    {sched.is_recurring && sched.status !== 'CANCELLED' && (
+                    {((sched.is_recurring && sched.status !== 'CANCELLED') || (!sched.is_recurring && sched.parent_schedule_id)) && (
                       <Button
                         variant="secondary"
-                        onClick={() => openEditForm(sched, 'recurring')}
+                        onClick={async () => {
+                          if (sched.is_recurring) {
+                            openEditForm(sched, 'recurring');
+                            return;
+                          }
+                          if (!sched.parent_schedule_id) return;
+                          try {
+                            const parent = await fetchDailySchedule(sched.parent_schedule_id);
+                            openEditForm(parent, 'recurring');
+                          } catch (err: any) {
+                            setErrorMsg(err?.detail || 'Unable to load parent recurring schedule.');
+                          }
+                        }}
                         disabled={isSubmitting}
+                        style={{
+                          borderColor: '#C4B5FD',
+                          color: '#5B21B6',
+                          backgroundColor: '#F5F3FF',
+                        }}
                       >
                         <Edit3 size={14} />
                         Edit Recurring Schedule

@@ -97,7 +97,10 @@ test('DriverDashboard, WorkerDashboard, and CitizenSidebar wire My Work Schedule
   assert.match(schedulingPanelSource, /Edit Shift/);
   assert.match(schedulingPanelSource, /Edit Recurring Schedule/);
   assert.match(schedulingPanelSource, /Edit Recurring Schedule Instead/);
-  assert.match(schedulingPanelSource, /Apply changes to eligible future DRAFT\/PUBLISHED occurrences/);
+  assert.match(schedulingPanelSource, /Save Recurring Schedule/);
+  assert.match(schedulingPanelSource, /Apply changes to eligible future shifts/);
+  assert.match(schedulingPanelSource, /fetchDailySchedule\(sched\.parent_schedule_id\)/);
+  assert.match(schedulingPanelSource, /\(!editingScheduleId \|\| editScope === 'recurring'\)/);
   assert.match(schedulingPanelSource, /Save Changes/);
   assert.match(dailyApiSource, /updateRecurringDailySchedule/);
   assert.match(dailyApiSource, /\/recurring/);
