@@ -5,9 +5,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
+  evaluateShiftReminders,
   formatCountdown,
+  formatIstDateWithWeekday,
   getKolkataDateIso,
   getShiftWindowInfo,
+  getTomorrowShift,
   resolveWorkerShiftSummary,
 } from './src/utils/workerShiftUtils.ts';
 
@@ -178,4 +181,66 @@ test('9. WorkerDashboard UI wires summary sections, live window labels, and OTP 
   assert.match(workerDashSource, /window\.setInterval/);
   assert.match(myCardSource, /Check-in opens:/);
   assert.match(myCardSource, /Check-in closes:/);
+});
+
+test('10. getTomorrowShift and evaluateShiftReminders handle IST dates, cancellation, and checked-in suppression', () => {
+  const driverDashSource = fs.readFileSync(
+    path.join(__dirname, 'src/pages/dashboards/DriverDashboard.tsx'),
+    'utf8'
+  );
+
+  // Format weekday cleanly in IST
+  assert.match(formatIstDateWithWeekday('2026-12-23'), /Wednesday/);
+  assert.match(formatIstDateWithWeekday('2026-12-23'), /23 Dec 2026/);
+
+  const tomorrowPub = makeSchedule({
+    id: 'tmr-1',
+    work_date: '2026-12-23',
+    shift_start_time: '08:00',
+    shift_end_time: '14:00',
+    status: 'PUBLISHED',
+  });
+  const tomorrowCancelled = makeSchedule({
+    id: 'tmr-c',
+    work_date: '2026-12-23',
+    shift_start_time: '08:00',
+    status: 'CANCELLED',
+  });
+  const todayShift = makeSchedule({
+    id: 'tod-1',
+    work_date: '2026-12-22',
+    shift_start_time: '08:00',
+    shift_end_time: '14:00',
+    status: 'PUBLISHED',
+  });
+
+  // Evening Dec 22 IST: tomorrow shift returned, cancelled excluded
+  const eveNow = new Date('2026-12-22T20:00:00+05:30');
+  assert.equal(getTomorrowShift([tomorrowCancelled, tomorrowPub], eveNow)?.id, 'tmr-1');
+  assert.equal(getTomorrowShift([tomorrowCancelled], eveNow), null);
+  const prevDayRems = evaluateShiftReminders([tomorrowPub, tomorrowCancelled], eveNow, false);
+  assert.equal(prevDayRems.length, 1);
+  assert.equal(prevDayRems[0].stage, 'PREV_DAY');
+  assert.equal(prevDayRems[0].key, 'tmr-1_PREV_DAY');
+
+  // 20 min before shift start (07:40 IST) -> BEFORE_30M reminder
+  const before30 = evaluateShiftReminders([todayShift], new Date('2026-12-22T07:40:00+05:30'), false);
+  assert.equal(before30.length, 1);
+  assert.equal(before30[0].stage, 'BEFORE_30M');
+
+  // Check-in window open (08:05 IST) -> WINDOW_OPEN reminder when not checked in, suppressed once checked in
+  const openNoCheckIn = evaluateShiftReminders([todayShift], new Date('2026-12-22T08:05:00+05:30'), false);
+  assert.equal(openNoCheckIn.length, 1);
+  assert.equal(openNoCheckIn[0].stage, 'WINDOW_OPEN');
+  assert.equal(openNoCheckIn[0].targetTab, 'attendance');
+
+  const openAlreadyCheckedIn = evaluateShiftReminders([todayShift], new Date('2026-12-22T08:05:00+05:30'), true);
+  assert.equal(openAlreadyCheckedIn.length, 0);
+
+  // DriverDashboard wires Tomorrow's Shift section and browser reminder opt-in honestly
+  assert.match(driverDashSource, /Tomorrow&apos;s Shift/);
+  assert.match(driverDashSource, /No shift is currently scheduled for tomorrow/);
+  assert.match(driverDashSource, /Enable Browser Reminders/);
+  assert.match(driverDashSource, /background mobile push notifications require server-side Web Push \(VAPID\) configuration/i);
+  assert.match(driverDashSource, /nammaclean_reminder_sent_/);
 });

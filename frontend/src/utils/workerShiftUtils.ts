@@ -322,3 +322,129 @@ export function resolveWorkerShiftSummary(
     nextShiftHeading,
   };
 }
+
+export type ShiftReminderStage = 'PREV_DAY' | 'BEFORE_30M' | 'WINDOW_OPEN';
+
+export interface ShiftReminder {
+  key: string;
+  scheduleId: string;
+  stage: ShiftReminderStage;
+  title: string;
+  message: string;
+  workDate: string;
+  targetTab: 'attendance' | 'schedule' | 'dashboard';
+}
+
+/**
+ * Formats a YYYY-MM-DD date with weekday in Asia/Kolkata, e.g. "Wednesday, 23 Dec 2026".
+ */
+export function formatIstDateWithWeekday(workDateIso: string): string {
+  const [y, m, d] = workDateIso.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d, 12, 0, 0));
+  return new Intl.DateTimeFormat('en-IN', {
+    timeZone: KOLKATA_TIMEZONE,
+    weekday: 'long',
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  }).format(dt);
+}
+
+/**
+ * Returns the earliest published/in-progress shift scheduled strictly for
+ * tomorrow in Asia/Kolkata. Excludes DRAFT, CANCELLED, and COMPLETED shifts.
+ */
+export function getTomorrowShift(
+  schedules: DailyScheduleItem[],
+  now: Date = new Date()
+): DailyScheduleItem | null {
+  const tomorrowIso = addDaysToDateIso(getKolkataDateIso(now), 1);
+  const matches = schedules
+    .filter(
+      (s) =>
+        s.work_date === tomorrowIso &&
+        (s.status === 'PUBLISHED' || s.status === 'IN_PROGRESS')
+    )
+    .sort((a, b) => getShiftStartUtcMs(a) - getShiftStartUtcMs(b));
+  return matches[0] || null;
+}
+
+/**
+ * Evaluates in-app / browser-tab reminders for a driver's assigned daily shifts.
+ * Automatically suppresses reminders for CANCELLED, DRAFT, and COMPLETED shifts,
+ * and suppresses attendance-check-in reminders once valid attendance is recorded.
+ */
+export function evaluateShiftReminders(
+  schedules: DailyScheduleItem[],
+  now: Date = new Date(),
+  hasCheckedInToday: boolean = false
+): ShiftReminder[] {
+  const todayIso = getKolkataDateIso(now);
+  const tomorrowIso = addDaysToDateIso(todayIso, 1);
+  const nowMs = now.getTime();
+  const reminders: ShiftReminder[] = [];
+
+  for (const sched of schedules) {
+    if (sched.status !== 'PUBLISHED' && sched.status !== 'IN_PROGRESS') {
+      continue;
+    }
+
+    const startMs = getShiftStartUtcMs(sched);
+    const windowInfo = getShiftWindowInfo(sched, now);
+    const startLabel = formatTime24To12(sched.shift_start_time);
+    const endLabel = formatTime24To12(sched.shift_end_time);
+
+    // 1. Check-in window currently open (suppress if already checked in today)
+    if (
+      sched.work_date === todayIso &&
+      windowInfo.state === 'OPEN' &&
+      !hasCheckedInToday
+    ) {
+      reminders.push({
+        key: `${sched.id}_WINDOW_OPEN`,
+        scheduleId: sched.id,
+        stage: 'WINDOW_OPEN',
+        title: 'Attendance Check-In Open Now',
+        message: `Your shift (${startLabel} – ${endLabel} IST) has started. Mark attendance via Email OTP & GPS before ${windowInfo.closesLabel}, then start duty.`,
+        workDate: sched.work_date,
+        targetTab: 'attendance',
+      });
+      continue;
+    }
+
+    // 2. 30 minutes before shift starts (suppress if already checked in today)
+    const diffMs = startMs - nowMs;
+    if (
+      diffMs > 0 &&
+      diffMs <= 30 * 60 * 1000 &&
+      !(sched.work_date === todayIso && hasCheckedInToday)
+    ) {
+      const minsLeft = Math.max(1, Math.ceil(diffMs / 60_000));
+      reminders.push({
+        key: `${sched.id}_BEFORE_30M`,
+        scheduleId: sched.id,
+        stage: 'BEFORE_30M',
+        title: `Shift Starts in ${minsLeft} Minute${minsLeft === 1 ? '' : 's'}`,
+        message: `Prepare for your ${startLabel} – ${endLabel} IST shift. Check-in opens at ${windowInfo.opensLabel} and closes at ${windowInfo.closesLabel}.`,
+        workDate: sched.work_date,
+        targetTab: 'schedule',
+      });
+      continue;
+    }
+
+    // 3. Previous-day reminder for tomorrow's published shift
+    if (sched.work_date === tomorrowIso && sched.status === 'PUBLISHED') {
+      reminders.push({
+        key: `${sched.id}_PREV_DAY`,
+        scheduleId: sched.id,
+        stage: 'PREV_DAY',
+        title: 'Tomorrow Shift Scheduled',
+        message: `You are scheduled tomorrow (${formatIstDateWithWeekday(sched.work_date)}) from ${startLabel} to ${endLabel} IST. Check-in opens at ${windowInfo.opensLabel}.`,
+        workDate: sched.work_date,
+        targetTab: 'schedule',
+      });
+    }
+  }
+
+  return reminders;
+}

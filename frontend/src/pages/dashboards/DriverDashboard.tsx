@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   AlertTriangle,
+  Bell,
   Clock,
   Crosshair,
   MapPin,
@@ -44,6 +45,19 @@ import {
   type AttendanceOtpIssueResponse,
   type WorkerAssignment,
 } from '../../api/attendance';
+import {
+  fetchMyDailySchedules,
+  type DailyScheduleItem,
+} from '../../api/dailySchedules';
+import {
+  evaluateShiftReminders,
+  formatCountdown,
+  formatIstDateWithWeekday,
+  formatTime24To12,
+  getShiftStartUtcMs,
+  getShiftWindowInfo,
+  getTomorrowShift,
+} from '../../utils/workerShiftUtils';
 import type {
   DriverMeResponse,
   User as UserType,
@@ -101,6 +115,16 @@ export const DriverDashboard: React.FC = () => {
   const [todayAttendance, setTodayAttendance] = useState<AttendanceDailyItem | null>(null);
   const [driverAssignment, setDriverAssignment] = useState<WorkerAssignment | null>(null);
   const [attendanceHistory, setAttendanceHistory] = useState<AttendanceDailyItem[]>([]);
+  const [myDailySchedules, setMyDailySchedules] = useState<DailyScheduleItem[]>([]);
+  const [now, setNow] = useState<Date>(() => new Date());
+  const [browserRemindersEnabled, setBrowserRemindersEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('nammaclean_driver_browser_reminders') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [reminderPrefNotice, setReminderPrefNotice] = useState<string | null>(null);
   const [otpChallenge, setOtpChallenge] = useState<AttendanceOtpIssueResponse | null>(null);
   const [otpInput, setOtpInput] = useState('');
   const [otpVerified, setOtpVerified] = useState(false);
@@ -140,13 +164,14 @@ export const DriverDashboard: React.FC = () => {
   // 1. Load Driver Profile, Context & User Data
   const loadDriverData = useCallback(async () => {
     try {
-      // Parallel fetch for driver context, auth profile, and attendance state
-      const [contextData, userData, todayAtt, assignmentData, historyData] = await Promise.all([
+      // Parallel fetch for driver context, auth profile, schedules, and attendance state
+      const [contextData, userData, todayAtt, assignmentData, historyData, dailySchedRes] = await Promise.all([
         getDriverMe(),
         apiClient.get<UserType>('/users/me').catch(() => null),
         getWorkerTodayAttendance(),
         getWorkerAssignment(),
         apiClient.get<AttendanceDailyItem[]>('/worker/attendance/history?limit=10').catch(() => []),
+        fetchMyDailySchedules().catch(() => ({ items: [], total: 0 })),
       ]);
 
       setDriverContext(contextData);
@@ -156,6 +181,8 @@ export const DriverDashboard: React.FC = () => {
       setTodayAttendance(todayAtt);
       setDriverAssignment(assignmentData);
       setAttendanceHistory(Array.isArray(historyData) ? historyData : []);
+      setMyDailySchedules(dailySchedRes.items || []);
+      setNow(new Date());
 
       const rawLastSeenAt = contextData.assigned_vehicle?.last_seen_at;
       const parsedLastSeenAt = rawLastSeenAt ? new Date(rawLastSeenAt) : null;
@@ -185,6 +212,12 @@ export const DriverDashboard: React.FC = () => {
   useEffect(() => {
     loadDriverData();
   }, [loadDriverData]);
+
+  // Tick every minute so shift countdowns, IST windows, and reminders stay current
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(new Date()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     if (otpCountdown <= 0) return;
@@ -815,6 +848,87 @@ export const DriverDashboard: React.FC = () => {
   const vehicle = driverContext?.assigned_vehicle;
   const ward = driverContext?.assigned_ward;
   const route = driverContext?.assigned_route;
+  const tomorrowShift = getTomorrowShift(myDailySchedules, now);
+  const tomorrowWindowInfo = tomorrowShift ? getShiftWindowInfo(tomorrowShift, now) : null;
+  const tomorrowCountdown = tomorrowShift
+    ? formatCountdown(getShiftStartUtcMs(tomorrowShift), now.getTime())
+    : null;
+  const activeReminders = evaluateShiftReminders(
+    myDailySchedules,
+    now,
+    Boolean(todayAttendance?.check_in_at)
+  );
+
+  const handleToggleBrowserReminders = async () => {
+    setReminderPrefNotice(null);
+    if (browserRemindersEnabled) {
+      setBrowserRemindersEnabled(false);
+      try {
+        localStorage.setItem('nammaclean_driver_browser_reminders', 'false');
+      } catch {
+        // ignore storage errors
+      }
+      setReminderPrefNotice('Browser reminders paused. In-app reminders remain visible here.');
+      return;
+    }
+
+    if (typeof window === 'undefined' || !('Notification' in window)) {
+      setReminderPrefNotice(
+        'This browser does not support desktop/tab notifications. In-app reminders remain active while this dashboard is open.'
+      );
+      return;
+    }
+
+    try {
+      const permission =
+        Notification.permission === 'granted'
+          ? 'granted'
+          : await Notification.requestPermission();
+      if (permission === 'granted') {
+        setBrowserRemindersEnabled(true);
+        try {
+          localStorage.setItem('nammaclean_driver_browser_reminders', 'true');
+        } catch {
+          // ignore storage errors
+        }
+        setReminderPrefNotice(
+          'Browser tab reminders enabled (applies while this page is open; background mobile Web Push requires server VAPID configuration).'
+        );
+      } else {
+        setReminderPrefNotice(
+          'Notification permission was not granted. In-app reminders will still appear on your dashboard.'
+        );
+      }
+    } catch {
+      setReminderPrefNotice('Could not request notification permission in this browser.');
+    }
+  };
+
+  // Deliver opt-in browser notifications once per (scheduleId, stage) when tab is open
+  useEffect(() => {
+    if (!browserRemindersEnabled || activeReminders.length === 0) return;
+    if (typeof window === 'undefined' || !('Notification' in window)) return;
+    if (Notification.permission !== 'granted') return;
+
+    for (const rem of activeReminders) {
+      const storageKey = `nammaclean_reminder_sent_${rem.key}`;
+      try {
+        if (localStorage.getItem(storageKey) === '1') continue;
+        localStorage.setItem(storageKey, '1');
+      } catch {
+        continue;
+      }
+      try {
+        const notif = new Notification(rem.title, { body: rem.message });
+        notif.onclick = () => {
+          window.focus();
+          setActiveTab(rem.targetTab);
+        };
+      } catch {
+        // ignore Notification constructor errors in restricted browsers
+      }
+    }
+  }, [browserRemindersEnabled, activeReminders]);
   const isLinkedShiftCancelled = todayAttendance?.daily_schedule_status === 'CANCELLED';
   const isLinkedShiftEnded = Boolean(
     todayAttendance &&
@@ -1678,12 +1792,264 @@ export const DriverDashboard: React.FC = () => {
                     )}
                   </div>
                 </div>
+
+                {/* Tomorrow's Shift & Reminders */}
+                <div
+                  style={{
+                    backgroundColor: '#FFFFFF',
+                    borderRadius: '16px',
+                    padding: '1.5rem',
+                    border: '1px solid #D5E3D7',
+                    boxShadow: '0 2px 8px rgba(0,0,0,0.04)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '1rem',
+                  }}
+                >
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      flexWrap: 'wrap',
+                      gap: '0.75rem',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+                      <div
+                        style={{
+                          padding: '8px',
+                          borderRadius: '10px',
+                          backgroundColor: '#EFF6FF',
+                          color: '#1D4ED8',
+                        }}
+                      >
+                        <Clock size={20} />
+                      </div>
+                      <div>
+                        <h2 style={{ margin: 0, fontSize: '1.15rem', fontWeight: 750, color: '#183B2A' }}>
+                          Tomorrow&apos;s Shift
+                        </h2>
+                        <div style={{ fontSize: '0.8rem', color: '#5A7565' }}>
+                          Published daily assignment &amp; attendance reminders (IST)
+                        </div>
+                      </div>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      onClick={handleToggleBrowserReminders}
+                    >
+                      <Bell size={15} />
+                      <span>
+                        {browserRemindersEnabled
+                          ? 'Browser Reminders On'
+                          : 'Enable Browser Reminders'}
+                      </span>
+                    </Button>
+                  </div>
+
+                  {reminderPrefNotice && (
+                    <div
+                      style={{
+                        fontSize: '0.8rem',
+                        color: '#334155',
+                        backgroundColor: '#F8FAFC',
+                        border: '1px solid #E2E8F0',
+                        padding: '0.55rem 0.85rem',
+                        borderRadius: '8px',
+                      }}
+                    >
+                      {reminderPrefNotice}
+                    </div>
+                  )}
+
+                  {activeReminders.length > 0 && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
+                      {activeReminders.map((rem) => (
+                        <div
+                          key={rem.key}
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            flexWrap: 'wrap',
+                            gap: '0.65rem',
+                            padding: '0.75rem 1rem',
+                            borderRadius: '10px',
+                            backgroundColor:
+                              rem.stage === 'WINDOW_OPEN'
+                                ? '#DCFCE7'
+                                : rem.stage === 'BEFORE_30M'
+                                  ? '#FEF3C7'
+                                  : '#EFF6FF',
+                            border: `1px solid ${
+                              rem.stage === 'WINDOW_OPEN'
+                                ? '#86EFAC'
+                                : rem.stage === 'BEFORE_30M'
+                                  ? '#FCD34D'
+                                  : '#BFDBFE'
+                            }`,
+                            color:
+                              rem.stage === 'WINDOW_OPEN'
+                                ? '#166534'
+                                : rem.stage === 'BEFORE_30M'
+                                  ? '#92400E'
+                                  : '#1E40AF',
+                            fontSize: '0.85rem',
+                          }}
+                        >
+                          <div>
+                            <strong>{rem.title}:</strong> {rem.message}
+                          </div>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            onClick={() => setActiveTab(rem.targetTab)}
+                            style={{ fontSize: '0.78rem', padding: '5px 10px' }}
+                          >
+                            {rem.targetTab === 'attendance' ? 'Open Attendance' : 'View Schedule'}
+                          </Button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {tomorrowShift ? (
+                    <div
+                      style={{
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '0.85rem',
+                        padding: '1rem 1.25rem',
+                        borderRadius: '12px',
+                        backgroundColor: '#F8FAFC',
+                        border: '1px solid #E2E8F0',
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          flexWrap: 'wrap',
+                          gap: '0.5rem',
+                        }}
+                      >
+                        <div style={{ fontWeight: 750, color: '#183B2A', fontSize: '0.98rem' }}>
+                          {formatIstDateWithWeekday(tomorrowShift.work_date)} &bull;{' '}
+                          {formatTime24To12(tomorrowShift.shift_start_time)} –{' '}
+                          {formatTime24To12(tomorrowShift.shift_end_time)} IST
+                          {tomorrowShift.is_overnight ? ' (Overnight)' : ''}
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                          {tomorrowCountdown && (
+                            <span
+                              style={{
+                                fontSize: '0.78rem',
+                                fontWeight: 700,
+                                padding: '0.2rem 0.65rem',
+                                borderRadius: '999px',
+                                backgroundColor: '#EFF6FF',
+                                color: '#1E40AF',
+                                border: '1px solid #BFDBFE',
+                              }}
+                            >
+                              {tomorrowCountdown}
+                            </span>
+                          )}
+                          <span
+                            style={{
+                              fontSize: '0.75rem',
+                              fontWeight: 700,
+                              padding: '0.2rem 0.65rem',
+                              borderRadius: '999px',
+                              backgroundColor: '#DBEAFE',
+                              color: '#1D4ED8',
+                              border: '1px solid #93C5FD',
+                            }}
+                          >
+                            {tomorrowShift.status.replace('_', ' ')}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div
+                        style={{
+                          display: 'grid',
+                          gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
+                          gap: '0.75rem',
+                          fontSize: '0.84rem',
+                        }}
+                      >
+                        <div>
+                          <div style={{ color: '#64748B', fontWeight: 600 }}>Vehicle</div>
+                          <strong style={{ color: '#1E293B' }}>
+                            {tomorrowShift.vehicle_registration
+                              ? `${tomorrowShift.vehicle_registration}${tomorrowShift.vehicle_type ? ` (${tomorrowShift.vehicle_type.replace('_', ' ')})` : ''}`
+                              : 'Not assigned'}
+                          </strong>
+                        </div>
+                        <div>
+                          <div style={{ color: '#64748B', fontWeight: 600 }}>Route</div>
+                          <strong style={{ color: '#0369A1' }}>
+                            {tomorrowShift.route_name || 'Not assigned'}
+                          </strong>
+                        </div>
+                        <div>
+                          <div style={{ color: '#64748B', fontWeight: 600 }}>Operational Ward</div>
+                          <strong style={{ color: '#1E293B' }}>
+                            {tomorrowShift.ward_name || ward?.display_name || tomorrowShift.ward_code || 'Assigned Ward'}
+                          </strong>
+                        </div>
+                        <div>
+                          <div style={{ color: '#64748B', fontWeight: 600 }}>Muster Station</div>
+                          <strong style={{ color: '#1E293B' }}>
+                            {tomorrowShift.muster_point_name || driverAssignment?.muster_point_name || 'Ward Default'}
+                          </strong>
+                          <div style={{ fontSize: '0.76rem', color: '#64748B' }}>
+                            {driverAssignment?.geofence_radius_meters || 150}m GPS geofence
+                          </div>
+                        </div>
+                      </div>
+
+                      {tomorrowWindowInfo && (
+                        <div style={{ fontSize: '0.82rem', color: '#334155', fontWeight: 600 }}>
+                          <strong>Check-in opens:</strong> {tomorrowWindowInfo.opensLabel} &bull;{' '}
+                          <strong>Check-in closes:</strong> {tomorrowWindowInfo.closesLabel}
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div
+                      style={{
+                        padding: '1rem 1.25rem',
+                        borderRadius: '12px',
+                        backgroundColor: '#F8FAFC',
+                        border: '1px dashed #CBD5E1',
+                        color: '#64748B',
+                        fontSize: '0.88rem',
+                      }}
+                    >
+                      No shift is currently scheduled for tomorrow. Please contact your ward supervisor.
+                    </div>
+                  )}
+
+                  <div style={{ fontSize: '0.75rem', color: '#64748B' }}>
+                    Note: Browser reminders work while this dashboard tab is open. Background mobile push notifications require server-side Web Push (VAPID) configuration.
+                  </div>
+                </div>
               </div>
             )}
 
             {/* TAB: MY WORK SCHEDULE */}
             {activeTab === 'schedule' && (
-              <MyDailyScheduleCard title="My Daily Work Schedules" />
+              <MyDailyScheduleCard
+                title="My Daily Work Schedules"
+                schedules={myDailySchedules}
+                onRefresh={loadDriverData}
+                now={now}
+              />
             )}
 
             {/* TAB 2: LIVE GPS TELEMETRY DEEP-DIVE */}
