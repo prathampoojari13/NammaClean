@@ -244,6 +244,7 @@ def test_5_summary_does_not_show_on_duty_after_checkout():
 
     assert summary.duty_status == "IDLE"
     assert summary.duty_status != "ON_DUTY"
+    assert summary.duty_start_time is None
 
 
 def test_6_unauthorized_roles_cannot_start_or_end_driver_duty():
@@ -336,7 +337,7 @@ def test_8_summary_respects_idle_vehicle_even_with_active_checked_in_attendance(
         )
     )
     assert summary_idle.duty_status == "IDLE"
-    assert summary_idle.duty_start_time == active_att.check_in_at
+    assert summary_idle.duty_start_time is None
 
     fake_db_active = MagicMock()
     fake_db_active.execute = AsyncMock(return_value=_scalar_result(active_att))

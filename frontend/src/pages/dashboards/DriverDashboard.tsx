@@ -1066,7 +1066,36 @@ export const DriverDashboard: React.FC = () => {
                           : 'Start your shift to activate live GPS broadcasting and assign your vehicle as on-duty.'}
                       </p>
 
-                      {driverContext?.duty_start_time && (
+                      {isOnDuty && driverContext?.duty_start_time && (
+                        <div
+                          style={{
+                            padding: '0.75rem 1rem',
+                            borderRadius: '10px',
+                            backgroundColor: '#F8FAFC',
+                            border: '1px solid #E2E8F0',
+                            fontSize: '0.82rem',
+                            color: '#334155',
+                            marginBottom: '1.25rem',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '0.5rem',
+                          }}
+                        >
+                          <Clock size={16} color="#16A34A" />
+                          <span>
+                            Shift Started:{' '}
+                            <strong>
+                              {new Date(driverContext.duty_start_time).toLocaleTimeString([], {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}
+                            </strong>{' '}
+                            ({new Date(driverContext.duty_start_time).toLocaleDateString()})
+                          </span>
+                        </div>
+                      )}
+
+                      {!isOnDuty && todayAttendance?.check_in_at && !todayAttendance?.check_out_at && (
                         <div
                           style={{
                             padding: '0.75rem 1rem',
@@ -1083,14 +1112,50 @@ export const DriverDashboard: React.FC = () => {
                         >
                           <Clock size={16} color="#64748B" />
                           <span>
-                            Shift Started:{' '}
+                            Attendance Checked In:{' '}
                             <strong>
-                              {new Date(driverContext.duty_start_time).toLocaleTimeString([], {
+                              {new Date(todayAttendance.check_in_at).toLocaleTimeString([], {
                                 hour: '2-digit',
                                 minute: '2-digit',
                               })}
                             </strong>{' '}
-                            ({new Date(driverContext.duty_start_time).toLocaleDateString()})
+                            — Duty not started yet
+                          </span>
+                        </div>
+                      )}
+
+                      {!isOnDuty && todayAttendance?.check_in_at && todayAttendance?.check_out_at && (
+                        <div
+                          style={{
+                            padding: '0.75rem 1rem',
+                            borderRadius: '10px',
+                            backgroundColor: '#F8FAFC',
+                            border: '1px solid #E2E8F0',
+                            fontSize: '0.82rem',
+                            color: '#334155',
+                            marginBottom: '1.25rem',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '0.5rem',
+                          }}
+                        >
+                          <Clock size={16} color="#64748B" />
+                          <span>
+                            Last Shift Completed:{' '}
+                            <strong>
+                              {new Date(todayAttendance.check_in_at).toLocaleTimeString([], {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}
+                            </strong>{' '}
+                            –{' '}
+                            <strong>
+                              {new Date(todayAttendance.check_out_at).toLocaleTimeString([], {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}
+                            </strong>{' '}
+                            ({new Date(todayAttendance.check_out_at).toLocaleDateString()})
                           </span>
                         </div>
                       )}

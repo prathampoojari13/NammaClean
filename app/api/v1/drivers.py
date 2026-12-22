@@ -108,9 +108,12 @@ async def _build_driver_summary(
     att_res = await db.execute(att_stmt)
     today_att = att_res.scalars().first()
     if today_att is not None and today_att.check_in_at is not None:
-        duty_start_time = today_att.check_in_at
         if today_att.check_out_at is not None and duty_status != "OFFLINE":
             duty_status = "IDLE"
+        if duty_status == "ON_DUTY":
+            duty_start_time = today_att.check_in_at
+        else:
+            duty_start_time = None
 
     return DriverSummaryResponse(
         id=driver.id,

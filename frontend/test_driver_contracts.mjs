@@ -286,3 +286,15 @@ test('10. Driver and Worker dashboards distinguish attendance 400 validation err
   assert.match(driverDashSrc, /extractOtpRequestErrorMessage\(err\)/);
   assert.match(workerDashSrc, /extractOtpRequestErrorMessage\(err\)/);
 });
+
+// Contract 11: Shift Started timestamp only appears when ON DUTY (not while IDLE/OFF DUTY)
+test('11. DriverDashboard gates Shift Started timestamp strictly on isOnDuty', () => {
+  const driverDashSrc = fs.readFileSync(
+    path.resolve('src/pages/dashboards/DriverDashboard.tsx'),
+    'utf8'
+  );
+  assert.match(driverDashSrc, /isOnDuty && driverContext\?\.duty_start_time/);
+  assert.match(driverDashSrc, /Attendance Checked In:/);
+  assert.match(driverDashSrc, /Last Shift Completed:/);
+  assert.doesNotMatch(driverDashSrc, /\{\s*driverContext\?\.duty_start_time\s*&&/);
+});
