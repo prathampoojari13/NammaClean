@@ -125,4 +125,11 @@ test('DriverDashboard, WorkerDashboard, and CitizenSidebar wire My Work Schedule
   assert.match(supervisorDashSource, /No Signal/);
   assert.match(supervisorDashSource, /On-Duty Vehicles/);
   assert.match(supervisorDashSource, /Demonstration platform &middot; No live BBMP GPS integration\./);
+  // Navigation bug regression guard: all tab buttons must use goToTab (updating both state and URL ?tab=)
+  assert.match(supervisorDashSource, /const goToTab = useCallback/);
+  assert.match(supervisorDashSource, /Daily Schedules/);
+  assert.match(supervisorDashSource, /Attendance &amp; Roll-Call/);
+  assert.match(supervisorDashSource, /Fleet Monitoring/);
+  assert.doesNotMatch(supervisorDashSource, /onClick=\{\(\) => setActiveTab\(/);
+  assert.doesNotMatch(supervisorDashSource, /\[searchParams,\s*activeTab\]/);
 });

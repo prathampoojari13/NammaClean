@@ -3,7 +3,6 @@ import { useSearchParams, useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
   ArrowRight,
-  BarChart3,
   CalendarCheck,
   Clock,
   FileText,
@@ -157,12 +156,20 @@ export const SupervisorDashboard: React.FC = () => {
     urlTab && validTabs.includes(urlTab) ? urlTab : 'dashboard'
   );
 
+  const goToTab = useCallback(
+    (nextTab: SupervisorTab) => {
+      setActiveTab(nextTab);
+      setSearchParams({ tab: nextTab });
+    },
+    [setSearchParams]
+  );
+
   useEffect(() => {
     const tabParam = searchParams.get('tab') as SupervisorTab | null;
-    if (tabParam && validTabs.includes(tabParam) && tabParam !== activeTab) {
+    if (tabParam && validTabs.includes(tabParam)) {
       setActiveTab(tabParam);
     }
-  }, [searchParams, activeTab]);
+  }, [searchParams]);
   const [selectedWardId, setSelectedWardId] = useState<string>('');
   const [wardDisplayName, setWardDisplayName] = useState<string>('');
   const [musterPoints, setMusterPoints] = useState<MusterPoint[]>([]);
@@ -843,7 +850,7 @@ export const SupervisorDashboard: React.FC = () => {
                 {/* 1. Workers Scheduled Today */}
                 <article
                   className="nc-summary-card is-clickable"
-                  onClick={() => setActiveTab('workers')}
+                  onClick={() => goToTab('workers')}
                   role="button"
                   tabIndex={0}
                   title="Click to view Worker Management"
@@ -863,7 +870,7 @@ export const SupervisorDashboard: React.FC = () => {
                 {/* 2. Present Today */}
                 <article
                   className="nc-summary-card is-clickable"
-                  onClick={() => setActiveTab('attendance')}
+                  onClick={() => goToTab('attendance')}
                   role="button"
                   tabIndex={0}
                   title="Click to view Attendance"
@@ -885,7 +892,7 @@ export const SupervisorDashboard: React.FC = () => {
                 {/* 3. Attendance Pending */}
                 <article
                   className="nc-summary-card is-clickable"
-                  onClick={() => setActiveTab('attendance')}
+                  onClick={() => goToTab('attendance')}
                   role="button"
                   tabIndex={0}
                   title="Click to view Attendance"
@@ -908,7 +915,7 @@ export const SupervisorDashboard: React.FC = () => {
                 {/* 4. Attendance Exceptions */}
                 <article
                   className="nc-summary-card is-clickable"
-                  onClick={() => setActiveTab('attendance')}
+                  onClick={() => goToTab('attendance')}
                   role="button"
                   tabIndex={0}
                   title="Click to review attendance exceptions"
@@ -971,60 +978,31 @@ export const SupervisorDashboard: React.FC = () => {
                   <Button
                     type="button"
                     variant="primary"
-                    onClick={() => {
-                      setActiveTab('attendance');
-                      setSearchParams({ tab: 'attendance' });
-                    }}
-                    style={{ fontSize: '0.85rem', padding: '0.55rem 1rem' }}
+                    onClick={() => goToTab('daily-schedules')}
+                    style={{ fontSize: '0.86rem', padding: '0.6rem 1.1rem' }}
+                  >
+                    <Calendar size={16} />
+                    <span>Daily Schedules</span>
+                  </Button>
+
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => goToTab('attendance')}
+                    style={{ fontSize: '0.86rem', padding: '0.6rem 1.1rem' }}
                   >
                     <QrCode size={16} />
-                    <span>Issue Roll-Call QR</span>
+                    <span>Attendance &amp; Roll-Call</span>
                   </Button>
 
                   <Button
                     type="button"
                     variant="outline"
-                    onClick={() => setActiveTab('vehicles')}
-                    style={{ fontSize: '0.85rem', padding: '0.55rem 1rem' }}
+                    onClick={() => goToTab('vehicles')}
+                    style={{ fontSize: '0.86rem', padding: '0.6rem 1.1rem' }}
                   >
                     <Truck size={16} />
-                    <span>Live Fleet Map</span>
-                  </Button>
-
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={() => setActiveTab('reports')}
-                    style={{ fontSize: '0.85rem', padding: '0.55rem 1rem' }}
-                  >
-                    <FileText size={16} />
-                    <span>Review Reports ({pendingReportsCount})</span>
-                  </Button>
-
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={() => {
-                      setActiveTab('analytics');
-                      setSearchParams({ tab: 'analytics' });
-                    }}
-                    style={{ fontSize: '0.85rem', padding: '0.55rem 1rem' }}
-                  >
-                    <BarChart3 size={16} />
-                    <span>Operations Roster</span>
-                  </Button>
-
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={() => {
-                      setActiveTab('drivers');
-                      setSearchParams({ tab: 'drivers' });
-                    }}
-                    style={{ fontSize: '0.85rem', padding: '0.55rem 1rem' }}
-                  >
-                    <Users size={16} />
-                    <span>Driver Workforce</span>
+                    <span>Fleet Monitoring</span>
                   </Button>
                 </div>
               </div>
@@ -1166,7 +1144,7 @@ export const SupervisorDashboard: React.FC = () => {
                     <Button
                       type="button"
                       variant="outline"
-                      onClick={() => setActiveTab('analytics')}
+                      onClick={() => goToTab('analytics')}
                       style={{ width: '100%', justifyContent: 'center', fontSize: '0.85rem' }}
                     >
                       <span>View Full Daily Roster</span>
@@ -1269,7 +1247,7 @@ export const SupervisorDashboard: React.FC = () => {
                             onClick={() => {
                               setSelectedReport(r);
                               setStatusUpdateVal(r.status as any);
-                              setActiveTab('reports');
+                              goToTab('reports');
                             }}
                             style={{ padding: '4px 8px', fontSize: '0.78rem' }}
                           >
@@ -1285,7 +1263,7 @@ export const SupervisorDashboard: React.FC = () => {
                     <Button
                       type="button"
                       variant="outline"
-                      onClick={() => setActiveTab('reports')}
+                      onClick={() => goToTab('reports')}
                       style={{ width: '100%', justifyContent: 'center', fontSize: '0.85rem' }}
                     >
                       <span>Manage All Incident Reports ({reports.length})</span>
