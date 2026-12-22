@@ -1004,6 +1004,123 @@ async def transition_daily_schedule_status(
     return (await serialize_daily_schedules(db, [loaded]))[0]
 
 
+async def cancel_daily_schedule(
+    db: AsyncSession,
+    schedule: DailyWorkSchedule,
+    actor_label: str,
+    reason: Optional[str] = None,
+) -> DailyScheduleResponse:
+    """
+    Cancels a non-completed schedule while preserving attendance records and history.
+    Records actor, timestamp, and optional reason inside the notes field without
+    requiring a schema migration.
+    """
+    if schedule.status in (
+        DailyScheduleStatus.COMPLETED.value,
+        DailyScheduleStatus.CANCELLED.value,
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Cannot cancel a schedule in '{schedule.status}' status.",
+        )
+    now = utc_now()
+    schedule.status = DailyScheduleStatus.CANCELLED.value
+    schedule.cancelled_at = now
+
+    clean_reason = (reason or "").strip()
+    audit_suffix = (
+        f"[Cancelled by {actor_label} at {now.strftime('%Y-%m-%d %H:%M')} UTC: {clean_reason}]"
+        if clean_reason
+        else f"[Cancelled by {actor_label} at {now.strftime('%Y-%m-%d %H:%M')} UTC]"
+    )
+    existing_notes = (schedule.notes or "").strip()
+    combined = f"{existing_notes}\n{audit_suffix}" if existing_notes else audit_suffix
+    schedule.notes = combined[:500]
+
+    sched_id = schedule.id
+    await db.commit()
+    db.expire_all()
+    loaded = await _get_schedule_or_404(db, sched_id)
+    return (await serialize_daily_schedules(db, [loaded]))[0]
+
+
+async def delete_draft_daily_schedule(
+    db: AsyncSession,
+    schedule: DailyWorkSchedule,
+) -> uuid.UUID:
+    """
+    Safely deletes a DRAFT schedule only if it has no linked attendance records
+    and no generated child occurrences. Never cascade-deletes attendance history.
+    """
+    if schedule.status != DailyScheduleStatus.DRAFT.value:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"Only DRAFT schedules can be deleted (current: {schedule.status}). "
+                "Use Cancel Shift for published or in-progress shifts."
+            ),
+        )
+
+    att_count_res = await db.execute(
+        select(func.count(AttendanceRecord.id)).where(
+            AttendanceRecord.daily_schedule_id == schedule.id
+        )
+    )
+    if int(att_count_res.scalar_one() or 0) > 0:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Cannot delete schedule because attendance records are linked to it.",
+        )
+
+    child_count_res = await db.execute(
+        select(func.count(DailyWorkSchedule.id)).where(
+            DailyWorkSchedule.parent_schedule_id == schedule.id
+        )
+    )
+    if int(child_count_res.scalar_one() or 0) > 0:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "Cannot delete recurring template because daily occurrences have already "
+                "been generated. Use Stop Recurrence or Cancel Shift instead."
+            ),
+        )
+
+    sched_id = schedule.id
+    await db.delete(schedule)
+    await db.commit()
+    return sched_id
+
+
+async def stop_daily_schedule_recurrence(
+    db: AsyncSession,
+    schedule: DailyWorkSchedule,
+    effective_date: Optional[date] = None,
+) -> DailyScheduleResponse:
+    """
+    Stops future occurrence generation from a recurring template while preserving
+    all previously generated occurrences and attendance records.
+    """
+    if not schedule.is_recurring:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This schedule is not a recurring template.",
+        )
+
+    cutoff = effective_date or get_kolkata_today()
+    if cutoff < schedule.work_date:
+        schedule.is_recurring = False
+        schedule.recurrence_end_date = None
+    else:
+        schedule.recurrence_end_date = cutoff
+
+    sched_id = schedule.id
+    await db.commit()
+    db.expire_all()
+    loaded = await _get_schedule_or_404(db, sched_id)
+    return (await serialize_daily_schedules(db, [loaded]))[0]
+
+
 async def list_daily_schedules(
     db: AsyncSession,
     ward_ids: Optional[Sequence[uuid.UUID]] = None,

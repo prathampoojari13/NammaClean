@@ -43,6 +43,19 @@ class DailyScheduleWorkerAssignRequest(BaseModel):
     worker_ids: List[uuid.UUID] = Field(..., min_length=1)
 
 
+class DailyScheduleCancelRequest(BaseModel):
+    reason: Optional[str] = Field(default=None, max_length=300)
+
+
+class DailyScheduleStopRecurrenceRequest(BaseModel):
+    effective_date: Optional[date] = None
+
+
+class DailyScheduleDeleteResponse(BaseModel):
+    deleted: bool = True
+    id: uuid.UUID
+
+
 class DailyScheduleWorkerSummary(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

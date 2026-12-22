@@ -709,44 +709,28 @@ async def _validate_attendance_schedule_for_otp(
     daily_sched: Optional[DailyWorkSchedule] = None,
 ) -> Tuple[Optional[uuid.UUID], Optional[str]]:
     """
-    Validates today's working schedule and check-in open window for OTP request & check-in.
-    If an active (PUBLISHED/IN_PROGRESS) DailyWorkSchedule exists for today, it governs the
-    shift window; otherwise falls back to the recurring WorkerSchedule / ScheduleOverride rules.
+    Validates today's assigned DailyWorkSchedule (single source of truth) and
+    enforces the strict server-side half-open 30-minute check-in window in Asia/Kolkata:
+      start_dt <= now_ist < start_dt + 30 minutes
+    Legacy recurring WorkerSchedule settings can no longer block or override attendance.
     """
     resolved_daily = daily_sched or await resolve_applicable_daily_schedule(db, user_id, today)
-    resolved_sched = await get_resolved_worker_schedule(db, user_id, today)
 
-    if resolved_daily is not None:
-        window_state, window_msg, _open_dt, _close_dt = evaluate_daily_check_in_window(
-            resolved_daily, get_kolkata_now()
+    if resolved_daily is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No published daily shift is assigned to you for today. Please contact your Ward Supervisor.",
         )
-        if window_state != "OPEN":
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=window_msg,
-            )
-        schedule_id = resolved_sched.schedule_id if resolved_sched.is_scheduled_workday else None
-        return schedule_id, None
 
-    schedule_id = None
-    additional_exception = None
-    if resolved_sched.schedule_id:
-        schedule_id = resolved_sched.schedule_id
-        if not resolved_sched.is_scheduled_workday:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Today is not a scheduled working day ({resolved_sched.reason or 'Scheduled off'}).",
-            )
-        can_proceed, flag, win_msg = validate_check_in_window(resolved_sched)
-        if not can_proceed:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=win_msg,
-            )
-        if flag == "LATE_EXCEPTION":
-            additional_exception = f"Late check-in outside scheduled window: {win_msg}"
-
-    return schedule_id, additional_exception
+    window_state, window_msg, _open_dt, _close_dt = evaluate_daily_check_in_window(
+        resolved_daily, get_kolkata_now()
+    )
+    if window_state != "OPEN":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=window_msg,
+        )
+    return None, None
 
 
 @router.post(

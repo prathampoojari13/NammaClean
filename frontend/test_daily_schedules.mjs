@@ -47,11 +47,14 @@ test('dailySchedules API module exposes CRUD, lifecycle, availability, and /me h
     'startDailySchedule',
     'completeDailySchedule',
     'cancelDailySchedule',
+    'deleteDailySchedule',
+    'stopDailyScheduleRecurrence',
   ]) {
     assert.match(dailyApiSource, new RegExp(`export async function ${fn}\\(`));
   }
   assert.match(dailyApiSource, /\/daily-schedules\/me/);
   assert.match(dailyApiSource, /\/daily-schedules\/availability/);
+  assert.match(dailyApiSource, /\/stop-recurrence/);
 });
 
 test('SupervisorDashboard wires Workforce Scheduling tab and panel', () => {
@@ -87,4 +90,12 @@ test('DriverDashboard, WorkerDashboard, and CitizenSidebar wire My Work Schedule
   assert.match(schedulingPanelSource, /Daily Occurrence/);
   assert.match(schedulingPanelSource, /Check-in Open \(30m\)/);
   assert.match(schedulingPanelSource, /Window Expired/);
+  assert.match(schedulingPanelSource, /Stop Recurrence/);
+  assert.match(schedulingPanelSource, /Cancel Shift/);
+  assert.match(schedulingPanelSource, /Delete Draft/);
+  // Regression guard: legacy weekly timetable must be removed from WorkerDashboard schedule tab
+  assert.doesNotMatch(workerDashSource, /Weekly Recurring Schedule & Shift Rules/);
+  assert.doesNotMatch(workerDashSource, /Standard weekly recurring schedule applies/);
+  assert.doesNotMatch(workerDashSource, /Standard Recurring Weekly Timetable/);
+  assert.doesNotMatch(workerDashSource, /'07:00 - 14:00'/);
 });

@@ -22,6 +22,10 @@ import { CitizenHeader } from '../../components/layout/CitizenHeader';
 import { CitizenBanner } from '../../components/dashboard/CitizenBanner';
 import { PublicVehicleMap } from '../../components/map/PublicVehicleMap';
 import { MyDailyScheduleCard } from '../../components/dashboard/MyDailyScheduleCard';
+import {
+  fetchMyDailySchedules,
+  type DailyScheduleItem,
+} from '../../api/dailySchedules';
 import { Button } from '../../components/ui/Button';
 import { Alert } from '../../components/ui/Alert';
 import { Spinner } from '../../components/ui/Spinner';
@@ -73,6 +77,7 @@ export const WorkerDashboard: React.FC = () => {
   const [assignment, setAssignment] = useState<WorkerAssignment | null>(null);
   const [todayRecord, setTodayRecord] = useState<AttendanceDailyItem | null>(null);
   const [scheduleData, setScheduleData] = useState<WorkerScheduleResponse | null>(null);
+  const [myDailySchedules, setMyDailySchedules] = useState<DailyScheduleItem[]>([]);
   const [routeData, setRouteData] = useState<WorkerRouteResponse | null>(null);
   const [historyRecords, setHistoryRecords] = useState<AttendanceDailyItem[]>([]);
   const [notificationsList, setNotificationsList] = useState<NotificationItem[]>([]);
@@ -186,15 +191,17 @@ export const WorkerDashboard: React.FC = () => {
       const user = await apiClient.get<UserType>('/users/me');
       setCurrentUser(user);
 
-      const [assignRes, attRes, schedRes, unreadRes] = await Promise.all([
+      const [assignRes, attRes, schedRes, myDailyRes, unreadRes] = await Promise.all([
         getWorkerAssignment().catch(() => null),
         getWorkerTodayAttendance().catch(() => null),
         fetchWorkerSchedule().catch(() => null),
+        fetchMyDailySchedules().catch(() => ({ items: [], total: 0 })),
         fetchUnreadCount().catch(() => 0),
       ]);
       setAssignment(assignRes);
       setTodayRecord(attRes);
       setScheduleData(schedRes);
+      setMyDailySchedules(myDailyRes.items || []);
       setUnreadNotificationCount(unreadRes);
     } catch {
       setActionNotice({
@@ -216,8 +223,8 @@ export const WorkerDashboard: React.FC = () => {
       if (activeTab === 'schedule') {
         setIsLoadingSubTab(true);
         try {
-          const res = await fetchWorkerSchedule();
-          setScheduleData(res);
+          const res = await fetchMyDailySchedules();
+          setMyDailySchedules(res.items || []);
         } catch (e) {
           console.error(e);
         } finally {
@@ -460,6 +467,14 @@ export const WorkerDashboard: React.FC = () => {
 
   const isCheckedIn = Boolean(todayRecord && todayRecord.check_in_at);
   const isCheckedOut = Boolean(todayRecord && todayRecord.check_out_at);
+  const todayIstIso = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
+  const todayAssignedShift =
+    myDailySchedules.find(
+      (s) =>
+        s.work_date === todayIstIso &&
+        (s.status === 'PUBLISHED' || s.status === 'IN_PROGRESS' || s.status === 'COMPLETED')
+    ) || null;
+  const activeShiftWindowState = todayAssignedShift?.check_in_window_state || null;
 
   return (
     <div style={{ display: 'flex', minHeight: '100vh', backgroundColor: '#F5F9F5' }}>
@@ -584,20 +599,22 @@ export const WorkerDashboard: React.FC = () => {
                   }}
                   role="button"
                   tabIndex={0}
-                  title="Click to view weekly schedule"
+                  title="Click to view assigned daily shifts"
                 >
                   <span className="nc-summary-icon">
                     <Clock size={20} strokeWidth={2.2} aria-hidden="true" />
                   </span>
                   <span className="nc-summary-copy">
                     <strong>
-                      {scheduleData?.shift_start_time
-                        ? `${scheduleData.shift_start_time} - ${scheduleData.shift_end_time}`
-                        : '07:00 - 14:00'}
+                      {todayAssignedShift
+                        ? `${todayAssignedShift.shift_start_time} - ${todayAssignedShift.shift_end_time}`
+                        : 'No Shift'}
                     </strong>
                     <span className="nc-summary-label">Today's Shift Hours</span>
-                    <span className="nc-summary-note" style={{ color: '#2E7D32' }}>
-                      {scheduleData?.today_is_workday !== false ? 'Scheduled Workday' : 'Day Off'} →
+                    <span className="nc-summary-note" style={{ color: todayAssignedShift ? '#2E7D32' : '#64748B' }}>
+                      {todayAssignedShift
+                        ? `${todayAssignedShift.work_date}${todayAssignedShift.is_overnight ? ' (Overnight)' : ''}`
+                        : 'No Shift Assigned →'}
                     </span>
                   </span>
                 </article>
@@ -685,26 +702,22 @@ export const WorkerDashboard: React.FC = () => {
                                   ? todayRecord?.status === 'PRESENT'
                                     ? '#D1FAE5'
                                     : '#FEF3C7'
-                                  : scheduleData?.window_status === 'ON_TIME'
+                                  : activeShiftWindowState === 'OPEN'
                                     ? '#DCFCE7'
-                                    : scheduleData?.window_status === 'GRACE'
-                                      ? '#FEF3C7'
-                                      : scheduleData?.window_status === 'LATE_EXCEPTION'
-                                        ? '#FEE2E2'
-                                        : '#F1F5F9',
+                                    : activeShiftWindowState === 'EXPIRED'
+                                      ? '#FEE2E2'
+                                      : '#F1F5F9',
                               color: isCheckedOut
                                 ? '#065F46'
                                 : isCheckedIn
                                   ? todayRecord?.status === 'PRESENT'
                                     ? '#065F46'
                                     : '#92400E'
-                                  : scheduleData?.window_status === 'ON_TIME'
+                                  : activeShiftWindowState === 'OPEN'
                                     ? '#15803D'
-                                    : scheduleData?.window_status === 'GRACE'
-                                      ? '#B45309'
-                                      : scheduleData?.window_status === 'LATE_EXCEPTION'
-                                        ? '#B91C1C'
-                                        : '#475569',
+                                    : activeShiftWindowState === 'EXPIRED'
+                                      ? '#B91C1C'
+                                      : '#475569',
                             }}
                           >
                             {isCheckedOut
@@ -713,15 +726,15 @@ export const WorkerDashboard: React.FC = () => {
                                 ? todayRecord?.status === 'PRESENT'
                                   ? 'On Duty (Verified)'
                                   : 'Exception Review Pending'
-                                : scheduleData?.window_status === 'ON_TIME'
-                                  ? 'Check-In Open (On-Time)'
-                                  : scheduleData?.window_status === 'GRACE'
-                                    ? 'Grace Period Active (+15m)'
-                                    : scheduleData?.window_status === 'LATE_EXCEPTION'
-                                      ? 'Window Expired (Late Exception)'
-                                      : scheduleData?.window_status === 'NOT_OPEN'
-                                        ? 'Window Not Open'
-                                        : 'Shift Closed'}
+                                : !todayAssignedShift
+                                  ? 'No Shift Assigned'
+                                  : activeShiftWindowState === 'OPEN'
+                                    ? 'Check-In Open (30m)'
+                                    : activeShiftWindowState === 'NOT_OPEN'
+                                      ? 'Window Not Open'
+                                      : activeShiftWindowState === 'EXPIRED'
+                                        ? 'Window Expired'
+                                        : 'Scheduled'}
                           </span>
                           <h3 style={{ margin: 0, fontSize: '1.25rem', fontWeight: 800, color: '#183B2A' }}>
                             {isCheckedOut
@@ -736,7 +749,9 @@ export const WorkerDashboard: React.FC = () => {
                             ? `Shift successfully recorded. Total duration worked: ${Math.floor((todayRecord?.duration_minutes || 0) / 60)}h ${(todayRecord?.duration_minutes || 0) % 60}m.`
                             : isCheckedIn
                               ? `Checked in at ${new Date(todayRecord?.check_in_at || '').toLocaleTimeString()} at ${assignment?.muster_point_name || 'Assigned Depot'}.`
-                              : scheduleData?.window_message || 'Verify presence at assigned muster depot via Email OTP and GPS coordinates.'}
+                              : todayAssignedShift
+                                ? `Assigned shift: ${todayAssignedShift.work_date} (${todayAssignedShift.shift_start_time} – ${todayAssignedShift.shift_end_time} IST). Verify presence via Email OTP and GPS within 30 minutes of shift start.`
+                                : 'No published daily shift is assigned to you for today. Please contact your Ward Supervisor.'}
                         </p>
                       </div>
 
@@ -825,27 +840,31 @@ export const WorkerDashboard: React.FC = () => {
                       }}
                     >
                       <div>
-                        <div style={{ color: '#64748B', fontWeight: 600 }}>Shift Hours</div>
+                        <div style={{ color: '#64748B', fontWeight: 600 }}>Shift Hours (IST)</div>
                         <strong style={{ color: '#1E293B', fontSize: '0.95rem' }}>
-                          {scheduleData?.shift_start_time || '07:00'} – {scheduleData?.shift_end_time || '14:00'}
+                          {todayAssignedShift
+                            ? `${todayAssignedShift.shift_start_time} – ${todayAssignedShift.shift_end_time}`
+                            : 'No Shift Assigned'}
                         </strong>
                       </div>
                       <div>
-                        <div style={{ color: '#64748B', fontWeight: 600 }}>Check-In Window</div>
+                        <div style={{ color: '#64748B', fontWeight: 600 }}>Check-In Window (30m)</div>
                         <strong style={{ color: '#1E293B', fontSize: '0.95rem' }}>
-                          {scheduleData?.check_in_start_time || '06:45'} – {scheduleData?.check_in_end_time || '07:30'}
+                          {todayAssignedShift?.check_in_opens_at && todayAssignedShift?.check_in_closes_at
+                            ? `${new Date(todayAssignedShift.check_in_opens_at).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hour12: false })} – ${new Date(todayAssignedShift.check_in_closes_at).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hour12: false })}`
+                            : '—'}
                         </strong>
                       </div>
                       <div>
-                        <div style={{ color: '#64748B', fontWeight: 600 }}>Grace Period</div>
+                        <div style={{ color: '#64748B', fontWeight: 600 }}>Work Date</div>
                         <strong style={{ color: '#1E293B', fontSize: '0.95rem' }}>
-                          +{scheduleData?.grace_period_minutes ?? 15} minutes
+                          {todayAssignedShift?.work_date || todayIstIso}
                         </strong>
                       </div>
                       <div>
                         <div style={{ color: '#64748B', fontWeight: 600 }}>Assigned Route</div>
                         <strong style={{ color: '#0369A1', fontSize: '0.95rem' }}>
-                          {scheduleData?.route_name || assignment?.ward_name || 'Ward General'}
+                          {todayAssignedShift?.route_name || assignment?.ward_name || 'Unassigned'}
                         </strong>
                       </div>
                     </div>
@@ -921,7 +940,7 @@ export const WorkerDashboard: React.FC = () => {
                         }}
                         style={{ width: '100%', justifyContent: 'center', fontSize: '0.85rem' }}
                       >
-                        <span>View Shift Schedule & Overrides</span>
+                        <span>View Assigned Daily Shifts</span>
                         <ArrowRight size={15} />
                       </Button>
                     </div>
@@ -1006,210 +1025,6 @@ export const WorkerDashboard: React.FC = () => {
               {activeTab === 'schedule' && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
                   <MyDailyScheduleCard title="Assigned Daily Work Schedules" />
-                  <div
-                    style={{
-                      backgroundColor: '#FFFFFF',
-                      padding: '1.25rem 1.5rem',
-                      borderRadius: '14px',
-                      border: '1px solid #D5E3D7',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      flexWrap: 'wrap',
-                      gap: '1rem',
-                    }}
-                  >
-                    <div>
-                      <h3 style={{ margin: 0, fontSize: '1.2rem', fontWeight: 750, color: '#183B2A' }}>
-                        Weekly Recurring Schedule & Shift Rules
-                      </h3>
-                      <p style={{ margin: '0.2rem 0 0', fontSize: '0.85rem', color: '#5A7565' }}>
-                        Enforced muster depot roll-call timetable and approved schedule overrides.
-                      </p>
-                    </div>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      onClick={() => fetchWorkerSchedule().then(setScheduleData)}
-                      style={{ fontSize: '0.82rem', padding: '6px 12px' }}
-                    >
-                      <RefreshCw size={14} />
-                      <span>Refresh Schedule</span>
-                    </Button>
-                  </div>
-
-                  {isLoadingSubTab ? (
-                    <div style={{ display: 'flex', justifyContent: 'center', padding: '3rem' }}>
-                      <Spinner size="md" />
-                    </div>
-                  ) : (
-                    <>
-                      {/* Active Recurring Schedule Details */}
-                      <div
-                        style={{
-                          backgroundColor: '#FFFFFF',
-                          borderRadius: '16px',
-                          border: '1px solid #D5E3D7',
-                          padding: '1.5rem',
-                          boxShadow: '0 2px 8px rgba(0,0,0,0.03)',
-                          display: 'flex',
-                          flexDirection: 'column',
-                          gap: '1.25rem',
-                        }}
-                      >
-                        <h4 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 750, color: '#183B2A' }}>
-                          Standard Recurring Weekly Timetable
-                        </h4>
-
-                        {/* Working Days */}
-                        <div>
-                          <div style={{ fontSize: '0.82rem', color: '#64748B', fontWeight: 600, marginBottom: '0.5rem' }}>
-                            Active Working Days (Weekly Duty)
-                          </div>
-                          <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-                            {[
-                              { day: 1, label: 'Mon' },
-                              { day: 2, label: 'Tue' },
-                              { day: 3, label: 'Wed' },
-                              { day: 4, label: 'Thu' },
-                              { day: 5, label: 'Fri' },
-                              { day: 6, label: 'Sat' },
-                              { day: 7, label: 'Sun' },
-                            ].map(({ day, label }) => {
-                              const isActive = (scheduleData?.days_of_week || [1, 2, 3, 4, 5, 6]).includes(day);
-                              return (
-                                <span
-                                  key={day}
-                                  style={{
-                                    padding: '6px 14px',
-                                    borderRadius: '8px',
-                                    fontSize: '0.84rem',
-                                    fontWeight: 700,
-                                    backgroundColor: isActive ? '#ECFDF5' : '#F1F5F9',
-                                    color: isActive ? '#065F46' : '#94A3B8',
-                                    border: isActive ? '1px solid #A7F3D0' : '1px solid #E2E8F0',
-                                  }}
-                                >
-                                  {label} {isActive ? '✓' : '—'}
-                                </span>
-                              );
-                            })}
-                          </div>
-                        </div>
-
-                        {/* Schedule Metric Grid */}
-                        <div
-                          style={{
-                            display: 'grid',
-                            gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
-                            gap: '1rem',
-                            backgroundColor: '#F8FAFC',
-                            padding: '1.25rem',
-                            borderRadius: '12px',
-                          }}
-                        >
-                          <div>
-                            <div style={{ fontSize: '0.78rem', color: '#64748B', fontWeight: 600 }}>Shift Start – End</div>
-                            <div style={{ fontSize: '1.15rem', fontWeight: 800, color: '#1E293B', marginTop: '2px' }}>
-                              {scheduleData?.shift_start_time || '07:00'} – {scheduleData?.shift_end_time || '14:00'}
-                            </div>
-                            <div style={{ fontSize: '0.74rem', color: '#059669', marginTop: '2px' }}>Official daily working hours</div>
-                          </div>
-
-                          <div>
-                            <div style={{ fontSize: '0.78rem', color: '#64748B', fontWeight: 600 }}>Check-In Window</div>
-                            <div style={{ fontSize: '1.15rem', fontWeight: 800, color: '#1E293B', marginTop: '2px' }}>
-                              {scheduleData?.check_in_start_time || '06:45'} – {scheduleData?.check_in_end_time || '07:30'}
-                            </div>
-                            <div style={{ fontSize: '0.74rem', color: '#0369A1', marginTop: '2px' }}>
-                              Grace: +{scheduleData?.grace_period_minutes ?? 15} mins
-                            </div>
-                          </div>
-
-                          <div>
-                            <div style={{ fontSize: '0.78rem', color: '#64748B', fontWeight: 600 }}>Muster Point Geofence</div>
-                            <div style={{ fontSize: '1.15rem', fontWeight: 800, color: '#1E293B', marginTop: '2px' }}>
-                              150 meters
-                            </div>
-                            <div style={{ fontSize: '0.74rem', color: '#64748B', marginTop: '2px' }}>Strict GPS verification radius</div>
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* Upcoming Schedule Overrides Table */}
-                      <div
-                        style={{
-                          backgroundColor: '#FFFFFF',
-                          borderRadius: '16px',
-                          border: '1px solid #D5E3D7',
-                          padding: '1.5rem',
-                          boxShadow: '0 2px 8px rgba(0,0,0,0.03)',
-                        }}
-                      >
-                        <h4 style={{ margin: '0 0 1rem', fontSize: '1.05rem', fontWeight: 750, color: '#183B2A' }}>
-                          Approved Date-Specific Schedule Overrides
-                        </h4>
-
-                        {!scheduleData?.upcoming_overrides || scheduleData.upcoming_overrides.length === 0 ? (
-                          <div style={{ textAlign: 'center', padding: '2rem', color: '#64748B', fontSize: '0.9rem' }}>
-                            No date-specific overrides recorded. Standard weekly recurring schedule applies.
-                          </div>
-                        ) : (
-                          <div style={{ overflowX: 'auto' }}>
-                            <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.88rem' }}>
-                              <thead>
-                                <tr style={{ backgroundColor: '#F8FAFC', borderBottom: '1px solid #E2E8F0', color: '#475569' }}>
-                                  <th style={{ padding: '0.75rem 1rem', fontWeight: 700 }}>Date</th>
-                                  <th style={{ padding: '0.75rem 1rem', fontWeight: 700 }}>Override Type</th>
-                                  <th style={{ padding: '0.75rem 1rem', fontWeight: 700 }}>Justification / Reason</th>
-                                </tr>
-                              </thead>
-                              <tbody>
-                                {scheduleData.upcoming_overrides.map((ov, idx) => (
-                                  <tr key={idx} style={{ borderBottom: '1px solid #F1F5F9' }}>
-                                    <td style={{ padding: '0.75rem 1rem', fontWeight: 600, color: '#1E293B' }}>
-                                      {ov.override_date}
-                                    </td>
-                                    <td style={{ padding: '0.75rem 1rem' }}>
-                                      <span
-                                        style={{
-                                          padding: '2px 8px',
-                                          borderRadius: '999px',
-                                          fontSize: '0.75rem',
-                                          fontWeight: 700,
-                                          backgroundColor:
-                                            ov.override_type === 'DAY_OFF'
-                                              ? '#E0F2FE'
-                                              : ov.override_type === 'HOLIDAY'
-                                                ? '#FEF3C7'
-                                                : ov.override_type === 'LEAVE'
-                                                  ? '#FEE2E2'
-                                                  : '#ECFDF5',
-                                          color:
-                                            ov.override_type === 'DAY_OFF'
-                                              ? '#0369A1'
-                                              : ov.override_type === 'HOLIDAY'
-                                                ? '#92400E'
-                                                : ov.override_type === 'LEAVE'
-                                                  ? '#B91C1C'
-                                                  : '#065F46',
-                                        }}
-                                      >
-                                        {ov.override_type}
-                                      </span>
-                                    </td>
-                                    <td style={{ padding: '0.75rem 1rem', color: '#4B5563' }}>
-                                      {ov.reason || 'Supervisor authorized override'}
-                                    </td>
-                                  </tr>
-                                ))}
-                              </tbody>
-                            </table>
-                          </div>
-                        )}
-                      </div>
-                    </>
-                  )}
                 </div>
               )}
 

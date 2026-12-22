@@ -9,6 +9,8 @@ import {
   Plus,
   RefreshCw,
   Send,
+  StopCircle,
+  Trash2,
   Truck,
   Users,
   XCircle,
@@ -20,10 +22,12 @@ import {
   cancelDailySchedule,
   completeDailySchedule,
   createDailySchedule,
+  deleteDailySchedule,
   fetchDailyScheduleAvailability,
   fetchDailySchedules,
   publishDailySchedule,
   startDailySchedule,
+  stopDailyScheduleRecurrence,
   updateDailySchedule,
   type DailyScheduleAvailabilityResponse,
   type DailyScheduleItem,
@@ -226,18 +230,61 @@ export const DailyWorkforceSchedulingPanel: React.FC<DailyWorkforceSchedulingPan
   };
 
   const handleAction = async (
-    action: 'publish' | 'start' | 'complete' | 'cancel',
+    action: 'publish' | 'start' | 'complete' | 'cancel' | 'delete' | 'stop-recurrence',
     scheduleId: string
   ) => {
+    let cancelReason: string | undefined;
+    let effectiveDate: string | undefined;
+
+    if (action === 'cancel') {
+      const confirmed = window.confirm(
+        'Cancel this daily shift? Attendance history will be preserved.'
+      );
+      if (!confirmed) return;
+      const entered = window.prompt('Optional cancellation reason (leave blank to skip):', '');
+      if (entered === null) return;
+      cancelReason = entered.trim() || undefined;
+    } else if (action === 'delete') {
+      const confirmed = window.confirm(
+        'Permanently delete this draft schedule? This cannot be undone.'
+      );
+      if (!confirmed) return;
+    } else if (action === 'stop-recurrence') {
+      const confirmed = window.confirm(
+        'Stop future recurring occurrences for this shift template? Past and existing occurrences will be preserved.'
+      );
+      if (!confirmed) return;
+      const entered = window.prompt(
+        'Effective end date (YYYY-MM-DD, leave blank for today IST):',
+        getTodayIso()
+      );
+      if (entered === null) return;
+      effectiveDate = entered.trim() || undefined;
+    }
+
     setIsSubmitting(true);
     setErrorMsg(null);
     setSuccessMsg(null);
     try {
-      if (action === 'publish') await publishDailySchedule(scheduleId);
-      if (action === 'start') await startDailySchedule(scheduleId);
-      if (action === 'complete') await completeDailySchedule(scheduleId);
-      if (action === 'cancel') await cancelDailySchedule(scheduleId);
-      setSuccessMsg(`Schedule ${action} action completed.`);
+      if (action === 'publish') {
+        await publishDailySchedule(scheduleId);
+        setSuccessMsg('Schedule published.');
+      } else if (action === 'start') {
+        await startDailySchedule(scheduleId);
+        setSuccessMsg('Schedule started.');
+      } else if (action === 'complete') {
+        await completeDailySchedule(scheduleId);
+        setSuccessMsg('Schedule completed.');
+      } else if (action === 'cancel') {
+        await cancelDailySchedule(scheduleId, cancelReason);
+        setSuccessMsg('Schedule cancelled. Attendance history preserved.');
+      } else if (action === 'delete') {
+        await deleteDailySchedule(scheduleId);
+        setSuccessMsg('Draft schedule deleted.');
+      } else if (action === 'stop-recurrence') {
+        await stopDailyScheduleRecurrence(scheduleId, effectiveDate);
+        setSuccessMsg('Future recurring shift generation stopped.');
+      }
       await loadData();
     } catch (err: any) {
       setErrorMsg(err?.detail || err?.response?.data?.detail || err?.message || `Failed to ${action} schedule.`);
@@ -822,10 +869,26 @@ export const DailyWorkforceSchedulingPanel: React.FC<DailyWorkforceSchedulingPan
                         Complete
                       </Button>
                     )}
+                    {sched.is_recurring && sched.status !== 'CANCELLED' && (
+                      <Button
+                        variant="secondary"
+                        onClick={() => handleAction('stop-recurrence', sched.id)}
+                        disabled={isSubmitting}
+                      >
+                        <StopCircle size={14} />
+                        Stop Recurrence
+                      </Button>
+                    )}
                     {canCancel && (
                       <Button variant="secondary" onClick={() => handleAction('cancel', sched.id)} disabled={isSubmitting}>
                         <XCircle size={14} />
-                        Cancel
+                        Cancel Shift
+                      </Button>
+                    )}
+                    {sched.status === 'DRAFT' && sched.attendance_linked_count === 0 && (
+                      <Button variant="secondary" onClick={() => handleAction('delete', sched.id)} disabled={isSubmitting}>
+                        <Trash2 size={14} />
+                        Delete Draft
                       </Button>
                     )}
                   </div>

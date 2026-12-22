@@ -203,6 +203,27 @@ export async function completeDailySchedule(scheduleId: string): Promise<DailySc
   return apiClient.post<DailyScheduleItem>(`/daily-schedules/${scheduleId}/complete`);
 }
 
-export async function cancelDailySchedule(scheduleId: string): Promise<DailyScheduleItem> {
-  return apiClient.post<DailyScheduleItem>(`/daily-schedules/${scheduleId}/cancel`);
+export async function cancelDailySchedule(
+  scheduleId: string,
+  reason?: string
+): Promise<DailyScheduleItem> {
+  const payload = reason && reason.trim() ? { reason: reason.trim() } : {};
+  return apiClient.post<DailyScheduleItem>(`/daily-schedules/${scheduleId}/cancel`, payload);
+}
+
+export async function deleteDailySchedule(
+  scheduleId: string
+): Promise<{ deleted: boolean; id: string }> {
+  return apiClient.delete<{ deleted: boolean; id: string }>(`/daily-schedules/${scheduleId}`);
+}
+
+export async function stopDailyScheduleRecurrence(
+  scheduleId: string,
+  effectiveDate?: string
+): Promise<DailyScheduleItem> {
+  const payload = effectiveDate ? { effective_date: effectiveDate } : {};
+  return apiClient.post<DailyScheduleItem>(
+    `/daily-schedules/${scheduleId}/stop-recurrence`,
+    payload
+  );
 }

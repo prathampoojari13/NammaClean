@@ -18,21 +18,27 @@ from app.models.user import User
 from app.models.ward import UserWardAssignment
 from app.schemas.daily_schedule import (
     DailyScheduleAvailabilityResponse,
+    DailyScheduleCancelRequest,
     DailyScheduleCreateRequest,
+    DailyScheduleDeleteResponse,
     DailyScheduleListResponse,
     DailyScheduleResponse,
+    DailyScheduleStopRecurrenceRequest,
     DailyScheduleUpdateRequest,
     DailyScheduleWorkerAssignRequest,
 )
 from app.services.daily_schedule_service import (
     _get_schedule_or_404,
     assign_workers_to_schedule,
+    cancel_daily_schedule,
     create_daily_schedule,
+    delete_draft_daily_schedule,
     get_ward_daily_availability,
     list_daily_schedules,
     list_my_daily_schedules,
     remove_worker_from_schedule,
     serialize_daily_schedules,
+    stop_daily_schedule_recurrence,
     transition_daily_schedule_status,
     update_daily_schedule,
 )
@@ -270,6 +276,7 @@ async def complete_schedule(
 @router.post("/{schedule_id}/cancel", response_model=DailyScheduleResponse)
 async def cancel_schedule(
     schedule_id: uuid.UUID,
+    payload: Optional[DailyScheduleCancelRequest] = None,
     current_user: User = Depends(
         require_roles(UserRole.WARD_SUPERVISOR, UserRole.MUNICIPAL_ADMIN)
     ),
@@ -277,6 +284,42 @@ async def cancel_schedule(
 ):
     sched = await _get_schedule_or_404(db, schedule_id, for_update=True)
     await verify_ward_access(current_user, sched.ward_id, db)
-    return await transition_daily_schedule_status(
-        db=db, schedule=sched, target_status=DailyScheduleStatus.CANCELLED
+    actor_label = current_user.full_name or current_user.email
+    return await cancel_daily_schedule(
+        db=db,
+        schedule=sched,
+        actor_label=actor_label,
+        reason=payload.reason if payload else None,
+    )
+
+
+@router.delete("/{schedule_id}", response_model=DailyScheduleDeleteResponse)
+async def delete_schedule(
+    schedule_id: uuid.UUID,
+    current_user: User = Depends(
+        require_roles(UserRole.WARD_SUPERVISOR, UserRole.MUNICIPAL_ADMIN)
+    ),
+    db: AsyncSession = Depends(get_db),
+):
+    sched = await _get_schedule_or_404(db, schedule_id, for_update=True)
+    await verify_ward_access(current_user, sched.ward_id, db)
+    deleted_id = await delete_draft_daily_schedule(db=db, schedule=sched)
+    return DailyScheduleDeleteResponse(deleted=True, id=deleted_id)
+
+
+@router.post("/{schedule_id}/stop-recurrence", response_model=DailyScheduleResponse)
+async def stop_recurrence(
+    schedule_id: uuid.UUID,
+    payload: Optional[DailyScheduleStopRecurrenceRequest] = None,
+    current_user: User = Depends(
+        require_roles(UserRole.WARD_SUPERVISOR, UserRole.MUNICIPAL_ADMIN)
+    ),
+    db: AsyncSession = Depends(get_db),
+):
+    sched = await _get_schedule_or_404(db, schedule_id, for_update=True)
+    await verify_ward_access(current_user, sched.ward_id, db)
+    return await stop_daily_schedule_recurrence(
+        db=db,
+        schedule=sched,
+        effective_date=payload.effective_date if payload else None,
     )

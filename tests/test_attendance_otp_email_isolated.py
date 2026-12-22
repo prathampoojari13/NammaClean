@@ -980,13 +980,13 @@ class TestAttendanceOtpEmailLifecycle(unittest.TestCase):
             reason="Day off",
         )
 
-        # 1. No daily schedule + inactive recurring -> HTTP 400
+        # 1. No published daily schedule -> HTTP 400 (legacy recurring never overrides or blocks)
         with patch("app.api.v1.attendance.resolve_applicable_daily_schedule", AsyncMock(return_value=None)), \
              patch("app.api.v1.attendance.get_resolved_worker_schedule", AsyncMock(return_value=inactive_recurring)):
             with self.assertRaises(HTTPException) as ctx_off:
                 asyncio.run(_validate_attendance_schedule_for_otp(fake_db, self.worker_id, today_date))
             self.assertEqual(ctx_off.exception.status_code, 400)
-            self.assertIn("not a scheduled working day", ctx_off.exception.detail)
+            self.assertIn("No published daily shift is assigned to you for today", ctx_off.exception.detail)
 
         daily_shift = DailyWorkSchedule(
             id=uuid.uuid4(),
@@ -1052,6 +1052,126 @@ class TestAttendanceOtpEmailLifecycle(unittest.TestCase):
             validate_recurrence(True, today_date, None, [0, 8])
         self.assertEqual(ctx_day.exception.status_code, 422)
         self.assertEqual(validate_recurrence(True, today_date, None, [5, 1, 5, 3]), (None, [1, 3, 5]))
+
+    def test_schedule_removal_helpers(self):
+        """Unit tests for cancel, delete-draft, and stop-recurrence service helpers."""
+        from datetime import date, datetime
+        from app.models.enums import DailyScheduleStatus
+        from app.models.schedule import DailyWorkSchedule
+        from app.services.daily_schedule_service import (
+            cancel_daily_schedule,
+            delete_draft_daily_schedule,
+            stop_daily_schedule_recurrence,
+        )
+
+        # Helpers for mocking SQLAlchemy async db.execute(...).scalar_one()
+        def make_scalar_result(val):
+            res = MagicMock()
+            res.scalar_one.return_value = val
+            return res
+
+        # 1. cancel_daily_schedule appends audit note and sets CANCELLED
+        sched_pub = DailyWorkSchedule(
+            id=uuid.uuid4(),
+            ward_id=uuid.uuid4(),
+            work_date=date(2026, 12, 23),
+            shift_start_time="07:00",
+            shift_end_time="14:00",
+            is_overnight=False,
+            status=DailyScheduleStatus.PUBLISHED.value,
+            notes="Morning route",
+        )
+        db = MagicMock()
+        db.commit = AsyncMock()
+        with patch("app.services.daily_schedule_service._get_schedule_or_404", AsyncMock(return_value=sched_pub)), \
+             patch("app.services.daily_schedule_service.serialize_daily_schedules", AsyncMock(return_value=[sched_pub])):
+            res = asyncio.run(cancel_daily_schedule(db, sched_pub, "sup@bbmp.gov.in", "Vehicle breakdown"))
+        self.assertEqual(res.status, DailyScheduleStatus.CANCELLED.value)
+        self.assertIsNotNone(res.cancelled_at)
+        self.assertIn("Cancelled by sup@bbmp.gov.in", res.notes)
+        self.assertIn("Vehicle breakdown", res.notes)
+
+        # 2. cancel_daily_schedule rejects COMPLETED or CANCELLED with 409
+        for bad_status in (DailyScheduleStatus.COMPLETED.value, DailyScheduleStatus.CANCELLED.value):
+            bad_sched = DailyWorkSchedule(
+                id=uuid.uuid4(),
+                ward_id=uuid.uuid4(),
+                work_date=date(2026, 12, 23),
+                shift_start_time="07:00",
+                shift_end_time="14:00",
+                is_overnight=False,
+                status=bad_status,
+            )
+            with self.assertRaises(HTTPException) as ctx:
+                asyncio.run(cancel_daily_schedule(db, bad_sched, "sup@bbmp.gov.in"))
+            self.assertEqual(ctx.exception.status_code, 409)
+
+        # 3. delete_draft_daily_schedule allows clean DRAFT
+        draft = DailyWorkSchedule(
+            id=uuid.uuid4(),
+            ward_id=uuid.uuid4(),
+            work_date=date(2026, 12, 23),
+            shift_start_time="07:00",
+            shift_end_time="14:00",
+            is_overnight=False,
+            status=DailyScheduleStatus.DRAFT.value,
+        )
+        db_del = MagicMock()
+        db_del.execute = AsyncMock(side_effect=[make_scalar_result(0), make_scalar_result(0)])
+        db_del.delete = AsyncMock()
+        db_del.commit = AsyncMock()
+        asyncio.run(delete_draft_daily_schedule(db_del, draft))
+        db_del.delete.assert_awaited_once_with(draft)
+
+        # 4. delete_draft_daily_schedule rejects non-DRAFT with 409
+        with self.assertRaises(HTTPException) as ctx_non_draft:
+            asyncio.run(delete_draft_daily_schedule(db_del, sched_pub))
+        self.assertEqual(ctx_non_draft.exception.status_code, 409)
+
+        # 5. delete_draft_daily_schedule rejects DRAFT with linked attendance
+        db_att = MagicMock()
+        db_att.execute = AsyncMock(side_effect=[make_scalar_result(1)])
+        with self.assertRaises(HTTPException) as ctx_att:
+            asyncio.run(delete_draft_daily_schedule(db_att, draft))
+        self.assertEqual(ctx_att.exception.status_code, 409)
+
+        # 6. delete_draft_daily_schedule rejects DRAFT with child occurrences
+        db_child = MagicMock()
+        db_child.execute = AsyncMock(side_effect=[make_scalar_result(0), make_scalar_result(2)])
+        with self.assertRaises(HTTPException) as ctx_child:
+            asyncio.run(delete_draft_daily_schedule(db_child, draft))
+        self.assertEqual(ctx_child.exception.status_code, 409)
+
+        # 7. stop_daily_schedule_recurrence sets recurrence_end_date
+        rec = DailyWorkSchedule(
+            id=uuid.uuid4(),
+            ward_id=uuid.uuid4(),
+            work_date=date(2026, 12, 23),
+            shift_start_time="07:00",
+            shift_end_time="14:00",
+            is_overnight=False,
+            is_recurring=True,
+            status=DailyScheduleStatus.PUBLISHED.value,
+        )
+        db_rec = MagicMock()
+        db_rec.commit = AsyncMock()
+        with patch("app.services.daily_schedule_service._get_schedule_or_404", AsyncMock(return_value=rec)), \
+             patch("app.services.daily_schedule_service.serialize_daily_schedules", AsyncMock(return_value=[rec])):
+            out = asyncio.run(stop_daily_schedule_recurrence(db_rec, rec, date(2026, 12, 25)))
+        self.assertTrue(out.is_recurring)
+        self.assertEqual(out.recurrence_end_date, date(2026, 12, 25))
+
+        # 8. stop_daily_schedule_recurrence disables recurrence if cutoff < work_date
+        with patch("app.services.daily_schedule_service._get_schedule_or_404", AsyncMock(return_value=rec)), \
+             patch("app.services.daily_schedule_service.serialize_daily_schedules", AsyncMock(return_value=[rec])):
+            out2 = asyncio.run(stop_daily_schedule_recurrence(db_rec, rec, date(2026, 12, 22)))
+        self.assertFalse(out2.is_recurring)
+        self.assertIsNone(out2.recurrence_end_date)
+
+        # 9. stop_daily_schedule_recurrence rejects non-recurring schedule with 409
+        with self.assertRaises(HTTPException) as ctx_not_rec:
+            asyncio.run(stop_daily_schedule_recurrence(db_rec, draft, date(2026, 12, 23)))
+        self.assertEqual(ctx_not_rec.exception.status_code, 409)
 
 
 if __name__ == "__main__":
