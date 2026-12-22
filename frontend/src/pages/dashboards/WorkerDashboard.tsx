@@ -29,6 +29,7 @@ import { apiClient } from '../../api/client';
 import {
   requestAttendanceOtp,
   isOtpDispatchConfirmed,
+  extractOtpRequestErrorMessage,
   verifyAttendanceOtp,
   submitOtpAttendance,
   submitCheckOut,
@@ -305,10 +306,7 @@ export const WorkerDashboard: React.FC = () => {
       setRemainingAttempts(3);
       setModalStep('verify');
     } catch (err: unknown) {
-      const msg = typeof err === 'object' && err !== null && 'detail' in err
-        ? String((err as { detail: unknown }).detail)
-        : 'Failed to dispatch attendance OTP. Please verify backend connection.';
-      setOtpError(msg);
+      setOtpError(extractOtpRequestErrorMessage(err));
     } finally {
       setIsProcessing(false);
     }

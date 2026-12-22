@@ -9,6 +9,7 @@ from typing import Iterable, List, Optional, Sequence, Tuple
 
 from fastapi import HTTPException, status
 from sqlalchemy import and_, func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -30,8 +31,11 @@ from app.schemas.daily_schedule import (
     RouteOptionItem,
     VehicleAvailabilityItem,
 )
-from app.services.schedule_service import KOLKATA_TZ, get_kolkata_now, parse_time_minutes
+from app.services.schedule_service import KOLKATA_TZ, format_12hr, get_kolkata_now, get_kolkata_today, parse_time_minutes
 from app.models.schedule import utc_now
+
+CHECK_IN_WINDOW_MINUTES = 30
+MAX_RECURRENCE_MATERIALIZATION_DAYS = 14
 
 
 ACTIVE_SCHEDULE_STATUSES = (
@@ -104,6 +108,249 @@ def intervals_overlap(
     b_end: datetime,
 ) -> bool:
     return a_start < b_end and b_start < a_end
+
+
+def validate_recurrence(
+    is_recurring: bool,
+    work_date: date,
+    recurrence_end_date: Optional[date],
+    recurrence_days_of_week: Optional[List[int]],
+) -> Tuple[Optional[date], Optional[List[int]]]:
+    """Validates bounded recurrence settings for a daily shift template."""
+    if not is_recurring:
+        return None, None
+    if recurrence_end_date is not None and recurrence_end_date < work_date:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="recurrence_end_date cannot be earlier than work_date.",
+        )
+    cleaned_days: Optional[List[int]] = None
+    if recurrence_days_of_week:
+        unique_days = sorted(set(int(d) for d in recurrence_days_of_week))
+        if any(d < 1 or d > 7 for d in unique_days):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="recurrence_days_of_week values must be ISO weekdays between 1 (Mon) and 7 (Sun).",
+            )
+        cleaned_days = unique_days
+    return recurrence_end_date, cleaned_days
+
+
+def evaluate_daily_check_in_window(
+    schedule: DailyWorkSchedule,
+    now_kolkata: Optional[datetime] = None,
+) -> Tuple[str, str, datetime, datetime]:
+    """
+    Evaluates the strict half-open check-in window in Asia/Kolkata:
+      start_dt <= now_ist < start_dt + 30 minutes
+    Returns (window_state, message, window_open_dt, window_close_dt)
+    where window_state is 'NOT_OPEN' | 'OPEN' | 'EXPIRED'.
+    """
+    now_ist = now_kolkata or get_kolkata_now()
+    start_dt, _end_dt = get_shift_interval_datetimes(
+        schedule.work_date, schedule.shift_start_time, schedule.shift_end_time
+    )
+    close_dt = start_dt + timedelta(minutes=CHECK_IN_WINDOW_MINUTES)
+    open_str = format_12hr(start_dt.strftime("%H:%M"))
+    close_str = format_12hr(close_dt.strftime("%H:%M"))
+
+    if now_ist < start_dt:
+        return (
+            "NOT_OPEN",
+            f"Check-in has not opened yet. Permitted window is {open_str}–{close_str} IST.",
+            start_dt,
+            close_dt,
+        )
+    if start_dt <= now_ist < close_dt:
+        return (
+            "OPEN",
+            f"Check-in window is open until {close_str} IST.",
+            start_dt,
+            close_dt,
+        )
+    return (
+        "EXPIRED",
+        f"The 30-minute check-in window ended at {close_str} IST. Late arrival requires supervisor exception review.",
+        start_dt,
+        close_dt,
+    )
+
+
+async def reconcile_expired_schedules(
+    db: AsyncSession,
+    now_kolkata: Optional[datetime] = None,
+    ward_ids: Optional[Sequence[uuid.UUID]] = None,
+    user_id: Optional[uuid.UUID] = None,
+) -> int:
+    """
+    Transitions IN_PROGRESS daily schedules whose scheduled end time has passed in IST
+    to COMPLETED without creating or modifying any AttendanceRecord.
+    """
+    now_ist = now_kolkata or get_kolkata_now()
+    stmt = select(DailyWorkSchedule).where(
+        DailyWorkSchedule.status == DailyScheduleStatus.IN_PROGRESS.value
+    )
+    if ward_ids is not None:
+        if not ward_ids:
+            return 0
+        stmt = stmt.where(DailyWorkSchedule.ward_id.in_(list(ward_ids)))
+    if user_id is not None:
+        worker_subq = select(DailyScheduleWorker.daily_schedule_id).where(
+            DailyScheduleWorker.worker_id == user_id
+        )
+        stmt = stmt.where(
+            or_(
+                DailyWorkSchedule.driver_id == user_id,
+                DailyWorkSchedule.id.in_(worker_subq),
+            )
+        )
+
+    res = await db.execute(stmt)
+    in_progress = list(res.scalars().all())
+    reconciled_count = 0
+    now_utc = utc_now()
+    for sched in in_progress:
+        _, end_dt = get_shift_interval_datetimes(
+            sched.work_date, sched.shift_start_time, sched.shift_end_time
+        )
+        if now_ist >= end_dt:
+            sched.status = DailyScheduleStatus.COMPLETED.value
+            sched.completed_at = sched.completed_at or now_utc
+            reconciled_count += 1
+
+    if reconciled_count > 0:
+        await db.commit()
+    return reconciled_count
+
+
+async def ensure_recurring_occurrences(
+    db: AsyncSession,
+    target_dates: Sequence[date],
+    ward_ids: Optional[Sequence[uuid.UUID]] = None,
+    user_id: Optional[uuid.UUID] = None,
+) -> int:
+    """
+    Bounded on-demand materialization of recurring daily shift templates for
+    `target_dates` (capped at MAX_RECURRENCE_MATERIALIZATION_DAYS).
+    Never overwrites existing occurrences and guards against duplicates with
+    the partial unique index (parent_schedule_id, work_date).
+    """
+    unique_dates = sorted(set(target_dates))[:MAX_RECURRENCE_MATERIALIZATION_DAYS]
+    if not unique_dates:
+        return 0
+
+    max_date = unique_dates[-1]
+    stmt = (
+        select(DailyWorkSchedule)
+        .options(selectinload(DailyWorkSchedule.worker_assignments))
+        .where(
+            DailyWorkSchedule.is_recurring.is_(True),
+            DailyWorkSchedule.status != DailyScheduleStatus.CANCELLED.value,
+            DailyWorkSchedule.work_date < max_date,
+        )
+    )
+    if ward_ids is not None:
+        if not ward_ids:
+            return 0
+        stmt = stmt.where(DailyWorkSchedule.ward_id.in_(list(ward_ids)))
+    if user_id is not None:
+        worker_subq = select(DailyScheduleWorker.daily_schedule_id).where(
+            DailyScheduleWorker.worker_id == user_id
+        )
+        stmt = stmt.where(
+            or_(
+                DailyWorkSchedule.driver_id == user_id,
+                DailyWorkSchedule.id.in_(worker_subq),
+            )
+        )
+
+    res = await db.execute(stmt)
+    templates = list(res.scalars().unique().all())
+    if not templates:
+        return 0
+
+    template_ids = [t.id for t in templates]
+    existing_res = await db.execute(
+        select(DailyWorkSchedule.parent_schedule_id, DailyWorkSchedule.work_date).where(
+            DailyWorkSchedule.parent_schedule_id.in_(template_ids),
+            DailyWorkSchedule.work_date.in_(unique_dates),
+        )
+    )
+    existing_pairs = {(row[0], row[1]) for row in existing_res.all()}
+
+    created_count = 0
+    for tmpl in templates:
+        allowed_days = tmpl.recurrence_days_of_week or [1, 2, 3, 4, 5, 6, 7]
+        worker_ids = [wa.worker_id for wa in tmpl.worker_assignments]
+        # Future occurrences generated from an active/completed template always start as PUBLISHED
+        gen_status = (
+            DailyScheduleStatus.DRAFT.value
+            if tmpl.status == DailyScheduleStatus.DRAFT.value
+            else DailyScheduleStatus.PUBLISHED.value
+        )
+        for d in unique_dates:
+            if d <= tmpl.work_date:
+                continue
+            if tmpl.recurrence_end_date is not None and d > tmpl.recurrence_end_date:
+                continue
+            if d.isoweekday() not in allowed_days:
+                continue
+            if (tmpl.id, d) in existing_pairs:
+                continue
+
+            try:
+                await _check_schedule_conflicts_locked(
+                    db=db,
+                    work_date=d,
+                    shift_start_time=tmpl.shift_start_time,
+                    shift_end_time=tmpl.shift_end_time,
+                    driver_id=tmpl.driver_id,
+                    vehicle_id=tmpl.vehicle_id,
+                    worker_ids=worker_ids,
+                )
+            except HTTPException:
+                # Skip conflicting date without failing the listing/resolution request
+                continue
+
+            try:
+                async with db.begin_nested():
+                    occ = DailyWorkSchedule(
+                        ward_id=tmpl.ward_id,
+                        work_date=d,
+                        shift_start_time=tmpl.shift_start_time,
+                        shift_end_time=tmpl.shift_end_time,
+                        is_overnight=tmpl.is_overnight,
+                        is_recurring=False,
+                        recurrence_end_date=None,
+                        recurrence_days_of_week=None,
+                        parent_schedule_id=tmpl.id,
+                        driver_id=tmpl.driver_id,
+                        vehicle_id=tmpl.vehicle_id,
+                        route_id=tmpl.route_id,
+                        muster_point_id=tmpl.muster_point_id,
+                        status=gen_status,
+                        notes=tmpl.notes,
+                        created_by=tmpl.created_by,
+                        published_at=utc_now() if gen_status == DailyScheduleStatus.PUBLISHED.value else None,
+                    )
+                    db.add(occ)
+                    await db.flush()
+                    for wid in worker_ids:
+                        db.add(
+                            DailyScheduleWorker(
+                                daily_schedule_id=occ.id,
+                                worker_id=wid,
+                            )
+                        )
+                    await db.flush()
+                existing_pairs.add((tmpl.id, d))
+                created_count += 1
+            except IntegrityError:
+                continue
+
+    if created_count > 0:
+        await db.commit()
+    return created_count
 
 
 def _dedupe_uuids(items: Iterable[uuid.UUID]) -> List[uuid.UUID]:
@@ -388,8 +635,19 @@ async def serialize_daily_schedules(
     )
     att_counts = {row[0]: int(row[1]) for row in att_res.all()}
 
+    now_ist = get_kolkata_now()
     items: List[DailyScheduleResponse] = []
     for sched in schedules:
+        window_state, _, open_dt, close_dt = evaluate_daily_check_in_window(sched, now_ist)
+        _, end_dt = get_shift_interval_datetimes(
+            sched.work_date, sched.shift_start_time, sched.shift_end_time
+        )
+        is_expired = now_ist >= end_dt and sched.status in ATTENDANCE_ELIGIBLE_STATUSES
+        effective_window_state = (
+            window_state
+            if sched.status in ATTENDANCE_ELIGIBLE_STATUSES and not is_expired
+            else ("EXPIRED" if sched.status in ATTENDANCE_ELIGIBLE_STATUSES else "CLOSED")
+        )
         workers_out = [
             DailyScheduleWorkerSummary(
                 id=wa.id,
@@ -414,6 +672,14 @@ async def serialize_daily_schedules(
                 shift_start_time=sched.shift_start_time,
                 shift_end_time=sched.shift_end_time,
                 is_overnight=sched.is_overnight,
+                is_recurring=bool(sched.is_recurring),
+                recurrence_end_date=sched.recurrence_end_date,
+                recurrence_days_of_week=sched.recurrence_days_of_week,
+                parent_schedule_id=sched.parent_schedule_id,
+                check_in_opens_at=open_dt,
+                check_in_closes_at=close_dt,
+                check_in_window_state=effective_window_state,
+                is_expired=is_expired,
                 driver_id=sched.driver_id,
                 driver_name=sched.driver.full_name if sched.driver else None,
                 driver_email=sched.driver.email if sched.driver else None,
@@ -449,6 +715,12 @@ async def create_daily_schedule(
     _, _, is_overnight = validate_shift_times(
         payload.shift_start_time, payload.shift_end_time
     )
+    rec_end, rec_days = validate_recurrence(
+        is_recurring=payload.is_recurring,
+        work_date=payload.work_date,
+        recurrence_end_date=payload.recurrence_end_date,
+        recurrence_days_of_week=payload.recurrence_days_of_week,
+    )
     worker_ids = _dedupe_uuids(payload.worker_ids)
 
     await _validate_schedule_resources(
@@ -477,6 +749,9 @@ async def create_daily_schedule(
         shift_start_time=payload.shift_start_time,
         shift_end_time=payload.shift_end_time,
         is_overnight=is_overnight,
+        is_recurring=payload.is_recurring,
+        recurrence_end_date=rec_end,
+        recurrence_days_of_week=rec_days,
         driver_id=payload.driver_id,
         vehicle_id=payload.vehicle_id,
         route_id=payload.route_id,
@@ -521,6 +796,10 @@ async def update_daily_schedule(
     route_id = payload.route_id if "route_id" in fields_set else schedule.route_id
     muster_point_id = payload.muster_point_id if "muster_point_id" in fields_set else schedule.muster_point_id
     notes = (payload.notes.strip() if payload.notes else None) if "notes" in fields_set else schedule.notes
+    is_recurring = bool(payload.is_recurring) if "is_recurring" in fields_set and payload.is_recurring is not None else bool(schedule.is_recurring)
+    raw_rec_end = payload.recurrence_end_date if "recurrence_end_date" in fields_set else schedule.recurrence_end_date
+    raw_rec_days = payload.recurrence_days_of_week if "recurrence_days_of_week" in fields_set else schedule.recurrence_days_of_week
+    rec_end, rec_days = validate_recurrence(is_recurring, work_date, raw_rec_end, raw_rec_days)
 
     if "worker_ids" in fields_set and payload.worker_ids is not None:
         worker_ids = _dedupe_uuids(payload.worker_ids)
@@ -554,6 +833,9 @@ async def update_daily_schedule(
     schedule.shift_start_time = shift_start
     schedule.shift_end_time = shift_end
     schedule.is_overnight = is_overnight
+    schedule.is_recurring = is_recurring
+    schedule.recurrence_end_date = rec_end
+    schedule.recurrence_days_of_week = rec_days
     schedule.driver_id = driver_id
     schedule.vehicle_id = vehicle_id
     schedule.route_id = route_id
@@ -732,6 +1014,22 @@ async def list_daily_schedules(
     driver_id: Optional[uuid.UUID] = None,
     worker_id: Optional[uuid.UUID] = None,
 ) -> List[DailyScheduleResponse]:
+    await reconcile_expired_schedules(db=db, ward_ids=ward_ids)
+    target_dates: List[date] = []
+    if work_date is not None:
+        target_dates = [work_date]
+    elif work_date_from is not None and work_date_to is not None:
+        span = (work_date_to - work_date_from).days
+        if span >= 0:
+            target_dates = [
+                work_date_from + timedelta(days=i)
+                for i in range(min(span + 1, MAX_RECURRENCE_MATERIALIZATION_DAYS))
+            ]
+    else:
+        today = get_kolkata_today()
+        target_dates = [today + timedelta(days=i) for i in range(7)]
+    await ensure_recurring_occurrences(db=db, target_dates=target_dates, ward_ids=ward_ids)
+
     stmt = select(DailyWorkSchedule).options(*_schedule_load_options())
 
     if ward_ids is not None:
@@ -771,6 +1069,11 @@ async def list_my_daily_schedules(
     work_date_from: Optional[date] = None,
     work_date_to: Optional[date] = None,
 ) -> List[DailyScheduleResponse]:
+    await reconcile_expired_schedules(db=db, user_id=user_id)
+    today = get_kolkata_today()
+    target_dates = [work_date] if work_date is not None else [today + timedelta(days=i) for i in range(7)]
+    await ensure_recurring_occurrences(db=db, target_dates=target_dates, user_id=user_id)
+
     worker_subq = select(DailyScheduleWorker.daily_schedule_id).where(
         DailyScheduleWorker.worker_id == user_id
     )
@@ -951,6 +1254,9 @@ async def resolve_applicable_daily_schedule(
     now_ist = now_kolkata or get_kolkata_now()
     yesterday = target_date - timedelta(days=1)
 
+    await reconcile_expired_schedules(db=db, now_kolkata=now_ist, user_id=user_id)
+    await ensure_recurring_occurrences(db=db, target_dates=[target_date], user_id=user_id)
+
     worker_subq = select(DailyScheduleWorker.daily_schedule_id).where(
         DailyScheduleWorker.worker_id == user_id
     )
@@ -977,13 +1283,13 @@ async def resolve_applicable_daily_schedule(
     if not candidates:
         return None
 
-    # Filter out yesterday's overnight shift if its end time has already passed
+    # Exclude shifts whose scheduled end time has already passed in IST
     valid_candidates: List[DailyWorkSchedule] = []
     for sched in candidates:
         start_dt, end_dt = get_shift_interval_datetimes(
             sched.work_date, sched.shift_start_time, sched.shift_end_time
         )
-        if sched.work_date == yesterday and now_ist > end_dt + timedelta(hours=1):
+        if now_ist >= end_dt:
             continue
         valid_candidates.append(sched)
 

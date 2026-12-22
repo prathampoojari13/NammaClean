@@ -909,10 +909,149 @@ class TestAttendanceOtpEmailLifecycle(unittest.TestCase):
                 asyncio.run(request_attendance_otp(current_user=self.worker, db=None))
 
         self.assertEqual(ctx_502.exception.status_code, 502)
+        self.assertIn("Gmail API rejected the message", str(ctx_502.exception.detail))
         joined_logs = "\n".join(log_cm.output)
         for s in (secret_csec, secret_rtok, secret_atok, test_otp):
             self.assertNotIn(s, str(ctx_502.exception.detail))
             self.assertNotIn(s, joined_logs)
+
+    def test_gmail_oauth_refresh_failure_surfaces_sanitized_cause_in_502_and_logs(self):
+        """Expired/revoked Gmail refresh token produces sanitized OAuth hint in 502 and logs provider category."""
+        from app.api.v1.attendance import _classify_sanitized_email_failure
+
+        category, hint = _classify_sanitized_email_failure(
+            "gmail_api",
+            "Gmail OAuth token refresh failed (HTTP 400: invalid_grant: Token has been expired or revoked.)",
+        )
+        self.assertEqual(category, "gmail_oauth_refresh_failed")
+        self.assertIn("Gmail OAuth refresh token", hint)
+
+        secret_rtok = "1//expired-refresh-token-value"
+        token_fail_resp = MagicMock(status_code=400)
+        token_fail_resp.json.return_value = {
+            "error": "invalid_grant",
+            "error_description": f"Token has been expired or revoked {secret_rtok}",
+        }
+        fake_client = MagicMock()
+        fake_client.post = AsyncMock(return_value=token_fail_resp)
+        cm = MagicMock()
+        cm.__aenter__ = AsyncMock(return_value=fake_client)
+        cm.__aexit__ = AsyncMock(return_value=False)
+
+        with patch.object(settings, "APP_ENV", "production"), \
+             patch.object(settings, "APP_DEBUG", False), \
+             patch.object(settings, "EMAIL_PROVIDER", "gmail_api"), \
+             patch.object(settings, "GMAIL_CLIENT_ID", "cid"), \
+             patch.object(settings, "GMAIL_CLIENT_SECRET", "csec-123"), \
+             patch.object(settings, "GMAIL_REFRESH_TOKEN", secret_rtok), \
+             patch.object(settings, "GMAIL_FROM_EMAIL", "prathamnettanige@gmail.com"), \
+             patch("app.services.email_service.httpx.AsyncClient", return_value=cm), \
+             self.assertLogs("app.api.v1.attendance", level="WARNING") as att_logs:
+            with self.assertRaises(HTTPException) as ctx_502:
+                asyncio.run(request_attendance_otp(current_user=self.worker, db=None))
+
+        self.assertEqual(ctx_502.exception.status_code, 502)
+        self.assertIn("Unable to deliver verification code via email server", str(ctx_502.exception.detail))
+        self.assertIn("Gmail OAuth refresh token is invalid, revoked, or expired", str(ctx_502.exception.detail))
+        self.assertNotIn(secret_rtok, str(ctx_502.exception.detail))
+        att_joined = "\n".join(att_logs.output)
+        self.assertIn("provider=gmail_api", att_joined)
+        self.assertIn("category=gmail_oauth_refresh_failed", att_joined)
+        self.assertNotIn(secret_rtok, att_joined)
+
+    def test_validate_attendance_schedule_for_otp_daily_vs_recurring_and_window_400(self):
+        """Strict half-open [start, start + 30 min) window for DailyWorkSchedule; inactive recurring raises 400."""
+        from datetime import datetime
+        from app.api.v1.attendance import _validate_attendance_schedule_for_otp
+        from app.models.enums import DailyScheduleStatus
+        from app.models.schedule import DailyWorkSchedule
+        from app.schemas.schedule import ResolvedDailySchedule
+        from app.services.daily_schedule_service import (
+            evaluate_daily_check_in_window,
+            validate_recurrence,
+        )
+        from app.services.schedule_service import KOLKATA_TZ
+
+        fake_db = MagicMock()
+        today_date = datetime(2026, 12, 22, 7, 0, tzinfo=KOLKATA_TZ).date()
+        inactive_recurring = ResolvedDailySchedule(
+            is_scheduled_workday=False,
+            schedule_id=uuid.uuid4(),
+            reason="Day off",
+        )
+
+        # 1. No daily schedule + inactive recurring -> HTTP 400
+        with patch("app.api.v1.attendance.resolve_applicable_daily_schedule", AsyncMock(return_value=None)), \
+             patch("app.api.v1.attendance.get_resolved_worker_schedule", AsyncMock(return_value=inactive_recurring)):
+            with self.assertRaises(HTTPException) as ctx_off:
+                asyncio.run(_validate_attendance_schedule_for_otp(fake_db, self.worker_id, today_date))
+            self.assertEqual(ctx_off.exception.status_code, 400)
+            self.assertIn("not a scheduled working day", ctx_off.exception.detail)
+
+        daily_shift = DailyWorkSchedule(
+            id=uuid.uuid4(),
+            ward_id=uuid.uuid4(),
+            work_date=today_date,
+            shift_start_time="07:00",
+            shift_end_time="14:00",
+            is_overnight=False,
+            status=DailyScheduleStatus.PUBLISHED.value,
+        )
+
+        # 2. Before shift start (06:59:59 IST) -> NOT_OPEN / HTTP 400
+        before_start = datetime(2026, 12, 22, 6, 59, 59, tzinfo=KOLKATA_TZ)
+        self.assertEqual(evaluate_daily_check_in_window(daily_shift, before_start)[0], "NOT_OPEN")
+        with patch("app.api.v1.attendance.get_resolved_worker_schedule", AsyncMock(return_value=inactive_recurring)), \
+             patch("app.api.v1.attendance.get_kolkata_now", return_value=before_start):
+            with self.assertRaises(HTTPException) as ctx_early:
+                asyncio.run(
+                    _validate_attendance_schedule_for_otp(
+                        fake_db, self.worker_id, today_date, daily_sched=daily_shift
+                    )
+                )
+            self.assertEqual(ctx_early.exception.status_code, 400)
+            self.assertIn("not opened yet", ctx_early.exception.detail)
+
+        # 3. Exactly at shift start (07:00:00 IST) -> OPEN / allowed
+        at_start = datetime(2026, 12, 22, 7, 0, 0, tzinfo=KOLKATA_TZ)
+        self.assertEqual(evaluate_daily_check_in_window(daily_shift, at_start)[0], "OPEN")
+        with patch("app.api.v1.attendance.get_resolved_worker_schedule", AsyncMock(return_value=inactive_recurring)), \
+             patch("app.api.v1.attendance.get_kolkata_now", return_value=at_start):
+            sched_id, exc_reason = asyncio.run(
+                _validate_attendance_schedule_for_otp(
+                    fake_db, self.worker_id, today_date, daily_sched=daily_shift
+                )
+            )
+            self.assertIsNone(sched_id)
+            self.assertIsNone(exc_reason)
+
+        # 4. Just before 30-min deadline (07:29:59 IST) -> OPEN / allowed
+        just_before_close = datetime(2026, 12, 22, 7, 29, 59, tzinfo=KOLKATA_TZ)
+        self.assertEqual(evaluate_daily_check_in_window(daily_shift, just_before_close)[0], "OPEN")
+
+        # 5. Exactly at 30-min deadline (07:30:00 IST) -> EXPIRED / HTTP 400
+        at_close = datetime(2026, 12, 22, 7, 30, 0, tzinfo=KOLKATA_TZ)
+        self.assertEqual(evaluate_daily_check_in_window(daily_shift, at_close)[0], "EXPIRED")
+        with patch("app.api.v1.attendance.get_resolved_worker_schedule", AsyncMock(return_value=inactive_recurring)), \
+             patch("app.api.v1.attendance.get_kolkata_now", return_value=at_close):
+            with self.assertRaises(HTTPException) as ctx_exp:
+                asyncio.run(
+                    _validate_attendance_schedule_for_otp(
+                        fake_db, self.worker_id, today_date, daily_sched=daily_shift
+                    )
+                )
+            self.assertEqual(ctx_exp.exception.status_code, 400)
+            self.assertIn("30-minute check-in window ended", ctx_exp.exception.detail)
+
+        # 6. Recurrence validation boundaries
+        self.assertEqual(validate_recurrence(False, today_date, None, [1, 2]), (None, None))
+        with self.assertRaises(HTTPException) as ctx_end:
+            validate_recurrence(True, today_date, datetime(2026, 12, 21, tzinfo=KOLKATA_TZ).date(), None)
+        self.assertEqual(ctx_end.exception.status_code, 422)
+        with self.assertRaises(HTTPException) as ctx_day:
+            validate_recurrence(True, today_date, None, [0, 8])
+        self.assertEqual(ctx_day.exception.status_code, 422)
+        self.assertEqual(validate_recurrence(True, today_date, None, [5, 1, 5, 3]), (None, [1, 3, 5]))
 
 
 if __name__ == "__main__":

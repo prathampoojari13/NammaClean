@@ -39,6 +39,7 @@ import {
   getWorkerTodayAttendance,
   getWorkerAssignment,
   isOtpDispatchConfirmed,
+  extractOtpRequestErrorMessage,
   type AttendanceDailyItem,
   type AttendanceOtpIssueResponse,
   type WorkerAssignment,
@@ -209,10 +210,7 @@ export const DriverDashboard: React.FC = () => {
       setOtpCountdown(res.expires_in_seconds || 300);
       setAttendanceSuccess(res.message || 'Verification code sent to your registered email.');
     } catch (err: unknown) {
-      const msg = typeof err === 'object' && err !== null && 'detail' in err
-        ? String((err as { detail: unknown }).detail)
-        : 'Failed to request attendance OTP.';
-      setAttendanceError(msg);
+      setAttendanceError(extractOtpRequestErrorMessage(err));
     } finally {
       setIsRequestingOtp(false);
     }

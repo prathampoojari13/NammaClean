@@ -23,8 +23,8 @@ API endpoints for Pourakarmika attendance lifecycle:
 
 import uuid
 import logging
-from datetime import date, datetime
-from typing import Optional
+from datetime import date, datetime, timedelta
+from typing import Optional, Tuple
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -35,6 +35,7 @@ from app.core.config import settings
 from app.models.enums import UserRole, AttendanceStatus, VehicleStatus, DailyScheduleStatus
 from app.models.user import User
 from app.models.attendance import AttendanceRecord
+from app.models.schedule import DailyWorkSchedule
 from app.models.vehicle import Vehicle
 from app.schemas.attendance import (
     AttendanceQrIssueResponse,
@@ -48,7 +49,11 @@ from app.schemas.attendance import (
     AttendanceReviewRequest,
     AttendanceReviewResponse,
 )
-from app.services.daily_schedule_service import resolve_applicable_daily_schedule
+from app.services.daily_schedule_service import (
+    evaluate_daily_check_in_window,
+    get_shift_interval_datetimes,
+    resolve_applicable_daily_schedule,
+)
 from app.services.attendance_service import (
     generate_qr_token,
     redeem_qr_attendance,
@@ -619,7 +624,11 @@ async def review_attendance(
 # --- Email OTP Attendance Endpoints & Today's Attendance ---
 
 from app.services.otp_service import otp_manager
-from app.services.daily_schedule_service import resolve_applicable_daily_schedule
+from app.services.daily_schedule_service import (
+    evaluate_daily_check_in_window,
+    get_shift_interval_datetimes,
+    resolve_applicable_daily_schedule,
+)
 from app.services.attendance_service import (
     calculate_haversine_distance_meters,
     extract_point_coordinates,
@@ -665,6 +674,81 @@ def select_preferred_muster_point(muster_points: list[MusterPoint]) -> Optional[
     return min(muster_points, key=_sort_key)
 
 
+def _classify_sanitized_email_failure(email_provider: str, delivery_detail: str) -> Tuple[str, str]:
+    """
+    Maps internal sanitized email provider failures to a non-sensitive diagnostic category
+    and safe user-facing hint without exposing tokens, credentials, or raw provider payloads.
+    """
+    detail_lower = (delivery_detail or "").lower()
+    if email_provider == "gmail_api" or "gmail" in detail_lower:
+        if "token refresh failed" in detail_lower or "missing access_token" in detail_lower:
+            return (
+                "gmail_oauth_refresh_failed",
+                " (Gmail OAuth refresh token is invalid, revoked, or expired)",
+            )
+        if "connection failed" in detail_lower:
+            return ("gmail_api_connection_failed", " (Gmail API network connection failed)")
+        return ("gmail_api_rejected", " (Gmail API rejected the message)")
+    if email_provider == "brevo" or "brevo" in detail_lower:
+        if "connection failed" in detail_lower:
+            return ("brevo_connection_failed", " (Brevo API network connection failed)")
+        return ("brevo_rejected", " (Brevo API rejected the message)")
+    if email_provider == "resend" or "resend" in detail_lower:
+        if "connection failed" in detail_lower:
+            return ("resend_connection_failed", " (Resend API network connection failed)")
+        return ("resend_rejected", " (Resend API rejected the message)")
+    if email_provider == "smtp" or "smtp" in detail_lower:
+        return ("smtp_delivery_failed", " (SMTP mail server connection or authentication failed)")
+    return ("email_provider_failed", "")
+
+
+async def _validate_attendance_schedule_for_otp(
+    db: AsyncSession,
+    user_id: uuid.UUID,
+    today: date,
+    daily_sched: Optional[DailyWorkSchedule] = None,
+) -> Tuple[Optional[uuid.UUID], Optional[str]]:
+    """
+    Validates today's working schedule and check-in open window for OTP request & check-in.
+    If an active (PUBLISHED/IN_PROGRESS) DailyWorkSchedule exists for today, it governs the
+    shift window; otherwise falls back to the recurring WorkerSchedule / ScheduleOverride rules.
+    """
+    resolved_daily = daily_sched or await resolve_applicable_daily_schedule(db, user_id, today)
+    resolved_sched = await get_resolved_worker_schedule(db, user_id, today)
+
+    if resolved_daily is not None:
+        window_state, window_msg, _open_dt, _close_dt = evaluate_daily_check_in_window(
+            resolved_daily, get_kolkata_now()
+        )
+        if window_state != "OPEN":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=window_msg,
+            )
+        schedule_id = resolved_sched.schedule_id if resolved_sched.is_scheduled_workday else None
+        return schedule_id, None
+
+    schedule_id = None
+    additional_exception = None
+    if resolved_sched.schedule_id:
+        schedule_id = resolved_sched.schedule_id
+        if not resolved_sched.is_scheduled_workday:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Today is not a scheduled working day ({resolved_sched.reason or 'Scheduled off'}).",
+            )
+        can_proceed, flag, win_msg = validate_check_in_window(resolved_sched)
+        if not can_proceed:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=win_msg,
+            )
+        if flag == "LATE_EXCEPTION":
+            additional_exception = f"Late check-in outside scheduled window: {win_msg}"
+
+    return schedule_id, additional_exception
+
+
 @router.post(
     "/attendance/otp/request",
     response_model=AttendanceOtpIssueResponse,
@@ -690,20 +774,8 @@ async def request_attendance_otp(
                 detail=f"Attendance already recorded for today ({today}). Duplicate check-in is not permitted.",
             )
 
-        # 2. Check-in window validation against assigned recurring schedule
-        resolved_sched = await get_resolved_worker_schedule(db, current_user.id, today)
-        if resolved_sched.schedule_id:
-            if not resolved_sched.is_scheduled_workday:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=f"Today is not a scheduled working day ({resolved_sched.reason or 'Scheduled off'}).",
-                )
-            can_proceed, flag, win_msg = validate_check_in_window(resolved_sched)
-            if not can_proceed:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=win_msg,
-                )
+        # 2. Check-in window validation against active DailyWorkSchedule or recurring WorkerSchedule
+        await _validate_attendance_schedule_for_otp(db, current_user.id, today)
 
     try:
         challenge_id, expires_in, raw_otp = otp_manager.request_otp(
@@ -753,9 +825,14 @@ async def request_attendance_otp(
                         delivery_status = f"DISPATCHED_SMTP_{smtp_host}"
                 else:
                     otp_manager.invalidate_challenge(challenge_id, current_user.id)
+                    failure_category, safe_hint = _classify_sanitized_email_failure(
+                        email_provider, delivery_detail
+                    )
                     logger.warning(
-                        "Email dispatch failed for user %s: %s",
+                        "Email dispatch failed for user %s [provider=%s category=%s]: %s",
                         current_user.id,
+                        email_provider,
+                        failure_category,
                         delivery_detail,
                     )
                     delivery_status = (
@@ -765,7 +842,7 @@ async def request_attendance_otp(
                     )
                     raise HTTPException(
                         status_code=status.HTTP_502_BAD_GATEWAY,
-                        detail="Unable to deliver verification code via email server. Please notify your supervisor or try again.",
+                        detail=f"Unable to deliver verification code via email server{safe_hint}. Please notify your supervisor or try again.",
                     )
             except asyncio.TimeoutError:
                 otp_manager.invalidate_challenge(challenge_id, current_user.id)
@@ -918,24 +995,12 @@ async def otp_check_in(
         )
 
     # 2b. Check schedule and attendance window
-    resolved_sched = await get_resolved_worker_schedule(db, current_user.id, today)
-    schedule_id = None
-    additional_exception = None
-    if resolved_sched.schedule_id:
-        schedule_id = resolved_sched.schedule_id
-        if not resolved_sched.is_scheduled_workday:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Today is not a scheduled working day ({resolved_sched.reason or 'Scheduled off'}).",
-            )
-        can_proceed, flag, win_msg = validate_check_in_window(resolved_sched)
-        if not can_proceed:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=win_msg,
-            )
-        if flag == "LATE_EXCEPTION":
-            additional_exception = f"Late check-in outside scheduled window: {win_msg}"
+    schedule_id, additional_exception = await _validate_attendance_schedule_for_otp(
+        db=db,
+        user_id=current_user.id,
+        today=today,
+        daily_sched=daily_sched,
+    )
 
     # 3. Record attendance using authoritative core service
     try:

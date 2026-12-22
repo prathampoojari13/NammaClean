@@ -85,6 +85,9 @@ export const DailyWorkforceSchedulingPanel: React.FC<DailyWorkforceSchedulingPan
   const [musterPointId, setMusterPointId] = useState<string>('');
   const [selectedWorkerIds, setSelectedWorkerIds] = useState<string[]>([]);
   const [notes, setNotes] = useState<string>('');
+  const [isRecurring, setIsRecurring] = useState<boolean>(false);
+  const [recurrenceEndDate, setRecurrenceEndDate] = useState<string>('');
+  const [recurrenceDays, setRecurrenceDays] = useState<number[]>([1, 2, 3, 4, 5, 6, 7]);
 
   const isOvernightPreview = shiftStartTime && shiftEndTime && shiftEndTime < shiftStartTime;
 
@@ -125,6 +128,9 @@ export const DailyWorkforceSchedulingPanel: React.FC<DailyWorkforceSchedulingPan
     setMusterPointId('');
     setSelectedWorkerIds([]);
     setNotes('');
+    setIsRecurring(false);
+    setRecurrenceEndDate('');
+    setRecurrenceDays([1, 2, 3, 4, 5, 6, 7]);
   };
 
   const openCreateForm = () => {
@@ -145,6 +151,13 @@ export const DailyWorkforceSchedulingPanel: React.FC<DailyWorkforceSchedulingPan
     setMusterPointId(item.muster_point_id || '');
     setSelectedWorkerIds(item.workers.map((w) => w.worker_id));
     setNotes(item.notes || '');
+    setIsRecurring(Boolean(item.is_recurring));
+    setRecurrenceEndDate(item.recurrence_end_date || '');
+    setRecurrenceDays(
+      item.recurrence_days_of_week && item.recurrence_days_of_week.length > 0
+        ? item.recurrence_days_of_week
+        : [1, 2, 3, 4, 5, 6, 7]
+    );
     setIsFormOpen(true);
     setErrorMsg(null);
     setSuccessMsg(null);
@@ -173,6 +186,9 @@ export const DailyWorkforceSchedulingPanel: React.FC<DailyWorkforceSchedulingPan
           muster_point_id: musterPointId || null,
           worker_ids: selectedWorkerIds,
           notes: notes.trim() || null,
+          is_recurring: isRecurring,
+          recurrence_end_date: isRecurring && recurrenceEndDate ? recurrenceEndDate : null,
+          recurrence_days_of_week: isRecurring ? recurrenceDays : null,
         });
       } else {
         saved = await createDailySchedule({
@@ -186,6 +202,9 @@ export const DailyWorkforceSchedulingPanel: React.FC<DailyWorkforceSchedulingPan
           muster_point_id: musterPointId || null,
           worker_ids: selectedWorkerIds,
           notes: notes.trim() || null,
+          is_recurring: isRecurring,
+          recurrence_end_date: isRecurring && recurrenceEndDate ? recurrenceEndDate : null,
+          recurrence_days_of_week: isRecurring ? recurrenceDays : null,
         });
       }
 
@@ -576,6 +595,78 @@ export const DailyWorkforceSchedulingPanel: React.FC<DailyWorkforceSchedulingPan
             )}
           </div>
 
+          <div style={{ marginTop: '1rem', padding: '0.85rem 1rem', borderRadius: '12px', backgroundColor: '#F8FAFC', border: '1px solid #E2E8F0' }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.86rem', fontWeight: 700, color: '#183B2A', cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={isRecurring}
+                onChange={(e) => setIsRecurring(e.target.checked)}
+              />
+              Repeat Daily (Recurring Shift Template)
+            </label>
+            {isRecurring && (
+              <div style={{ marginTop: '0.75rem', display: 'flex', flexWrap: 'wrap', gap: '1rem', alignItems: 'center' }}>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: '#475569', marginBottom: '0.25rem' }}>
+                    Recurrence End Date (optional)
+                  </label>
+                  <input
+                    type="date"
+                    value={recurrenceEndDate}
+                    min={workDate}
+                    onChange={(e) => setRecurrenceEndDate(e.target.value)}
+                    style={{ padding: '0.45rem 0.65rem', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.84rem' }}
+                  />
+                </div>
+                <div>
+                  <div style={{ fontSize: '0.78rem', fontWeight: 600, color: '#475569', marginBottom: '0.25rem' }}>
+                    Active Days (IST)
+                  </div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
+                    {[
+                      { id: 1, label: 'Mon' },
+                      { id: 2, label: 'Tue' },
+                      { id: 3, label: 'Wed' },
+                      { id: 4, label: 'Thu' },
+                      { id: 5, label: 'Fri' },
+                      { id: 6, label: 'Sat' },
+                      { id: 7, label: 'Sun' },
+                    ].map((day) => {
+                      const active = recurrenceDays.includes(day.id);
+                      return (
+                        <button
+                          key={day.id}
+                          type="button"
+                          onClick={() =>
+                            setRecurrenceDays((prev) =>
+                              prev.includes(day.id)
+                                ? prev.length > 1
+                                  ? prev.filter((d) => d !== day.id)
+                                  : prev
+                                : [...prev, day.id].sort((a, b) => a - b)
+                            )
+                          }
+                          style={{
+                            padding: '0.28rem 0.55rem',
+                            borderRadius: '8px',
+                            fontSize: '0.76rem',
+                            fontWeight: 700,
+                            border: active ? '1px solid #1B4D3E' : '1px solid #CBD5E1',
+                            backgroundColor: active ? '#1B4D3E' : '#FFFFFF',
+                            color: active ? '#FFFFFF' : '#475569',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          {day.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
           <div style={{ marginTop: '1rem' }}>
             <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: '#334155', marginBottom: '0.35rem' }}>
               Shift Notes
@@ -659,6 +750,31 @@ export const DailyWorkforceSchedulingPanel: React.FC<DailyWorkforceSchedulingPan
                     {sched.is_overnight && (
                       <span style={{ fontSize: '0.72rem', fontWeight: 700, padding: '0.2rem 0.55rem', borderRadius: '999px', backgroundColor: '#FEF3C7', color: '#92400E' }}>
                         Overnight
+                      </span>
+                    )}
+                    {sched.is_recurring && (
+                      <span style={{ fontSize: '0.72rem', fontWeight: 700, padding: '0.2rem 0.55rem', borderRadius: '999px', backgroundColor: '#EDE9FE', color: '#6D28D9' }}>
+                        Recurring Template
+                      </span>
+                    )}
+                    {!sched.is_recurring && sched.parent_schedule_id && (
+                      <span style={{ fontSize: '0.72rem', fontWeight: 700, padding: '0.2rem 0.55rem', borderRadius: '999px', backgroundColor: '#E0F2FE', color: '#0369A1' }}>
+                        Daily Occurrence
+                      </span>
+                    )}
+                    {sched.check_in_window_state === 'OPEN' && (
+                      <span style={{ fontSize: '0.72rem', fontWeight: 700, padding: '0.2rem 0.55rem', borderRadius: '999px', backgroundColor: '#DCFCE7', color: '#166534' }}>
+                        Check-in Open (30m)
+                      </span>
+                    )}
+                    {sched.check_in_window_state === 'NOT_OPEN' && (
+                      <span style={{ fontSize: '0.72rem', fontWeight: 700, padding: '0.2rem 0.55rem', borderRadius: '999px', backgroundColor: '#F1F5F9', color: '#475569' }}>
+                        Check-in Not Open
+                      </span>
+                    )}
+                    {sched.check_in_window_state === 'EXPIRED' && (
+                      <span style={{ fontSize: '0.72rem', fontWeight: 700, padding: '0.2rem 0.55rem', borderRadius: '999px', backgroundColor: '#FEE2E2', color: '#991B1B' }}>
+                        Window Expired
                       </span>
                     )}
                     <span

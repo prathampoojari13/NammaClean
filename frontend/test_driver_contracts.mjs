@@ -264,3 +264,25 @@ test('9. GPS telemetry distinguishes unsynced device fixes from server-confirmed
   assert.match(driverDashSrc, /Device GPS \(Unsynced\)/);
   assert.match(driverDashSrc, /Coordinates \(Server\):/);
 });
+
+// Contract 10: OTP Error Normalization separates schedule validation (400/409) from email failures (502/503/504)
+test('10. Driver and Worker dashboards distinguish attendance 400 validation errors from 502 email delivery errors', () => {
+  const attendanceApiSrc = fs.readFileSync(
+    path.resolve('src/api/attendance.ts'),
+    'utf8'
+  );
+  const driverDashSrc = fs.readFileSync(
+    path.resolve('src/pages/dashboards/DriverDashboard.tsx'),
+    'utf8'
+  );
+  const workerDashSrc = fs.readFileSync(
+    path.resolve('src/pages/dashboards/WorkerDashboard.tsx'),
+    'utf8'
+  );
+
+  assert.match(attendanceApiSrc, /export function extractOtpRequestErrorMessage\(/);
+  assert.match(attendanceApiSrc, /status === 400 \|\| status === 409 \|\| status === 422/);
+  assert.match(attendanceApiSrc, /status === 502 \|\| status === 503 \|\| status === 504/);
+  assert.match(driverDashSrc, /extractOtpRequestErrorMessage\(err\)/);
+  assert.match(workerDashSrc, /extractOtpRequestErrorMessage\(err\)/);
+});

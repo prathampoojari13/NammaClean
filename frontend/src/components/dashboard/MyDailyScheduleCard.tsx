@@ -178,6 +178,36 @@ export const MyDailyScheduleCard: React.FC<MyDailyScheduleCardProps> = ({
                   </div>
                 </div>
 
+                {sched.check_in_opens_at && sched.check_in_closes_at && (sched.status === 'PUBLISHED' || sched.status === 'IN_PROGRESS') && (
+                  <div
+                    style={{
+                      fontSize: '0.8rem',
+                      padding: '0.45rem 0.7rem',
+                      borderRadius: '8px',
+                      backgroundColor:
+                        sched.check_in_window_state === 'OPEN'
+                          ? '#DCFCE7'
+                          : sched.check_in_window_state === 'EXPIRED'
+                          ? '#FEE2E2'
+                          : '#F1F5F9',
+                      color:
+                        sched.check_in_window_state === 'OPEN'
+                          ? '#166534'
+                          : sched.check_in_window_state === 'EXPIRED'
+                          ? '#991B1B'
+                          : '#475569',
+                      fontWeight: 600,
+                    }}
+                  >
+                    <strong>Check-in window (30 min):</strong>{' '}
+                    {new Date(sched.check_in_opens_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} &ndash;{' '}
+                    {new Date(sched.check_in_closes_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} IST
+                    {sched.check_in_window_state === 'OPEN' && ' — Open now'}
+                    {sched.check_in_window_state === 'NOT_OPEN' && ' — Not opened yet'}
+                    {sched.check_in_window_state === 'EXPIRED' && ' — Window expired (supervisor exception required)'}
+                  </div>
+                )}
+
                 {sched.notes && (
                   <div style={{ fontSize: '0.8rem', color: '#475569' }}>
                     <strong>Instructions:</strong> {sched.notes}

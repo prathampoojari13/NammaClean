@@ -25,6 +25,14 @@ export interface DailyScheduleItem {
   shift_start_time: string;
   shift_end_time: string;
   is_overnight: boolean;
+  is_recurring?: boolean;
+  recurrence_end_date?: string | null;
+  recurrence_days_of_week?: number[] | null;
+  parent_schedule_id?: string | null;
+  check_in_opens_at?: string | null;
+  check_in_closes_at?: string | null;
+  check_in_window_state?: 'NOT_OPEN' | 'OPEN' | 'EXPIRED' | 'CLOSED';
+  is_expired?: boolean;
   driver_id: string | null;
   driver_name: string | null;
   driver_email: string | null;
@@ -65,6 +73,9 @@ export interface DailyScheduleCreatePayload {
   muster_point_id?: string | null;
   worker_ids?: string[];
   notes?: string | null;
+  is_recurring?: boolean;
+  recurrence_end_date?: string | null;
+  recurrence_days_of_week?: number[] | null;
 }
 
 export interface DailyScheduleUpdatePayload {
@@ -77,6 +88,9 @@ export interface DailyScheduleUpdatePayload {
   muster_point_id?: string | null;
   worker_ids?: string[];
   notes?: string | null;
+  is_recurring?: boolean;
+  recurrence_end_date?: string | null;
+  recurrence_days_of_week?: number[] | null;
 }
 
 export interface ResourceAvailabilityItem {

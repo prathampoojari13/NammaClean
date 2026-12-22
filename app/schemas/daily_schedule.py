@@ -19,6 +19,9 @@ class DailyScheduleCreateRequest(BaseModel):
     muster_point_id: Optional[uuid.UUID] = None
     worker_ids: List[uuid.UUID] = Field(default_factory=list)
     notes: Optional[str] = Field(default=None, max_length=500)
+    is_recurring: bool = False
+    recurrence_end_date: Optional[date] = None
+    recurrence_days_of_week: Optional[List[int]] = None
 
 
 class DailyScheduleUpdateRequest(BaseModel):
@@ -31,6 +34,9 @@ class DailyScheduleUpdateRequest(BaseModel):
     muster_point_id: Optional[uuid.UUID] = None
     worker_ids: Optional[List[uuid.UUID]] = None
     notes: Optional[str] = Field(default=None, max_length=500)
+    is_recurring: Optional[bool] = None
+    recurrence_end_date: Optional[date] = None
+    recurrence_days_of_week: Optional[List[int]] = None
 
 
 class DailyScheduleWorkerAssignRequest(BaseModel):
@@ -59,6 +65,14 @@ class DailyScheduleResponse(BaseModel):
     shift_start_time: str
     shift_end_time: str
     is_overnight: bool
+    is_recurring: bool = False
+    recurrence_end_date: Optional[date] = None
+    recurrence_days_of_week: Optional[List[int]] = None
+    parent_schedule_id: Optional[uuid.UUID] = None
+    check_in_opens_at: Optional[datetime] = None
+    check_in_closes_at: Optional[datetime] = None
+    check_in_window_state: str = "CLOSED"
+    is_expired: bool = False
     driver_id: Optional[uuid.UUID] = None
     driver_name: Optional[str] = None
     driver_email: Optional[str] = None

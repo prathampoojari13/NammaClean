@@ -130,6 +130,36 @@ export function isOtpDispatchConfirmed(res: AttendanceOtpIssueResponse): boolean
 }
 
 /**
+ * Normalizes OTP request failures so schedule/validation rejections (HTTP 400/409/422)
+ * remain distinct from email delivery failures (HTTP 502/503/504).
+ */
+export function extractOtpRequestErrorMessage(err: unknown): string {
+  const errObj = typeof err === 'object' && err !== null ? (err as { detail?: unknown; status?: unknown }) : null;
+  const status = typeof errObj?.status === 'number' ? errObj.status : undefined;
+
+  let detailMsg: string | null = null;
+  if (typeof errObj?.detail === 'string' && errObj.detail.trim()) {
+    detailMsg = errObj.detail.trim();
+  } else if (Array.isArray(errObj?.detail) && errObj.detail.length > 0) {
+    const first = errObj.detail[0] as { msg?: unknown };
+    if (first && typeof first.msg === 'string' && first.msg.trim()) {
+      detailMsg = first.msg.trim();
+    }
+  }
+
+  if (detailMsg) {
+    return detailMsg;
+  }
+  if (status === 400 || status === 409 || status === 422) {
+    return 'Attendance check-in is not available for your current schedule or check-in window.';
+  }
+  if (status === 502 || status === 503 || status === 504) {
+    return 'Unable to deliver verification code via email server. Please notify your supervisor or try again.';
+  }
+  return 'Failed to request attendance OTP.';
+}
+
+/**
  * Verify the 6-digit numeric OTP.
  */
 export async function verifyAttendanceOtp(

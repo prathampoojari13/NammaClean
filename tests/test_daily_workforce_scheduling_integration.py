@@ -18,7 +18,7 @@ from app.models.attendance import AttendanceRecord, MusterPoint
 from app.models.enums import AttendanceStatus, DailyScheduleStatus, UserRole, UserStatus, VehicleStatus
 from app.models.notification import Notification
 from app.models.route import CollectionRoute
-from app.models.schedule import DailyScheduleWorker, DailyWorkSchedule
+from app.models.schedule import DailyScheduleWorker, DailyWorkSchedule, WorkerSchedule
 from app.models.user import User
 from app.models.vehicle import Vehicle
 from app.models.ward import UserWardAssignment, Ward
@@ -219,6 +219,9 @@ async def scheduling_world():
             )
             await cleanup.execute(
                 delete(AttendanceRecord).where(AttendanceRecord.worker_id.in_(all_user_ids))
+            )
+            await cleanup.execute(
+                delete(WorkerSchedule).where(WorkerSchedule.worker_id.in_(all_user_ids))
             )
             sched_ids_res = await cleanup.execute(
                 select(DailyWorkSchedule.id).where(
@@ -653,3 +656,82 @@ async def test_otp_checkin_links_daily_schedule_and_preserves_geofence(async_cli
         )
     assert checkin_unscheduled.status_code == 201, checkin_unscheduled.text
     assert checkin_unscheduled.json()["daily_schedule_id"] is None
+
+
+@pytest.mark.asyncio
+async def test_otp_request_honors_daily_schedule_over_inactive_recurring_day_and_preserves_400(
+    async_client, scheduling_world
+):
+    w = scheduling_world
+    today_date = get_kolkata_today()
+    other_day = (today_date.isoweekday() % 7) + 1  # Strictly not today's ISO weekday
+
+    async with AsyncSessionLocal() as session:
+        rec_driver = WorkerSchedule(
+            worker_id=w["driver_1"].id,
+            ward_id=w["ward_a"].id,
+            days_of_week=[other_day],
+            shift_start_time="07:00",
+            shift_end_time="14:00",
+            check_in_start_time="06:45",
+            check_in_end_time="07:30",
+            grace_period_minutes=15,
+            is_active=True,
+        )
+        rec_worker2 = WorkerSchedule(
+            worker_id=w["worker_2"].id,
+            ward_id=w["ward_a"].id,
+            days_of_week=[other_day],
+            shift_start_time="07:00",
+            shift_end_time="14:00",
+            check_in_start_time="06:45",
+            check_in_end_time="07:30",
+            grace_period_minutes=15,
+            is_active=True,
+        )
+        session.add_all([rec_driver, rec_worker2])
+        await session.commit()
+
+    # 1. Worker 2 has NO daily schedule and recurring schedule excludes today -> HTTP 400
+    resp_400 = await async_client.post(
+        "/api/v1/attendance/otp/request",
+        headers=_auth_header(w["worker_2"]),
+    )
+    assert resp_400.status_code == 400
+    assert "not a scheduled working day" in resp_400.json()["detail"]
+
+    # 2. Supervisor creates and publishes a DailyWorkSchedule for driver_1 today
+    create_resp = await async_client.post(
+        "/api/v1/daily-schedules",
+        headers=_auth_header(w["sup_a"]),
+        json={
+            "ward_id": str(w["ward_a"].id),
+            "work_date": today_date.isoformat(),
+            "shift_start_time": "00:01",
+            "shift_end_time": "23:59",
+            "driver_id": str(w["driver_1"].id),
+            "muster_point_id": str(w["muster_1"].id),
+        },
+    )
+    assert create_resp.status_code == 201
+    sched_id = create_resp.json()["id"]
+    pub_resp = await async_client.post(
+        f"/api/v1/daily-schedules/{sched_id}/publish",
+        headers=_auth_header(w["sup_a"]),
+    )
+    assert pub_resp.status_code == 200
+
+    # 3. Driver 1 requesting OTP now uses the active DailyWorkSchedule and reaches email dispatch
+    with patch(
+        "app.services.email_service.resolve_email_provider",
+        return_value="gmail_api",
+    ), patch(
+        "app.services.email_service.send_attendance_otp_email",
+        return_value=(True, "Email accepted by Gmail API for delivery."),
+    ):
+        resp_ok = await async_client.post(
+            "/api/v1/attendance/otp/request",
+            headers=_auth_header(w["driver_1"]),
+        )
+    assert resp_ok.status_code == 200, resp_ok.text
+    assert resp_ok.json()["delivery_status"] == "DISPATCHED_SMTP_GMAIL_API"

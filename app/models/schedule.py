@@ -14,10 +14,11 @@ from sqlalchemy import (
     Date,
     ForeignKey,
     CheckConstraint,
+    Index,
     UniqueConstraint,
     text,
 )
-from sqlalchemy.dialects.postgresql import UUID, JSONB
+from sqlalchemy.dialects.postgresql import UUID, JSONB, ARRAY
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
@@ -252,6 +253,27 @@ class DailyWorkSchedule(Base):
         server_default=text("false"),
         nullable=False,
     )
+    is_recurring: Mapped[bool] = mapped_column(
+        Boolean,
+        default=False,
+        server_default=text("false"),
+        nullable=False,
+        index=True,
+    )
+    recurrence_end_date: Mapped[Optional[date]] = mapped_column(
+        Date,
+        nullable=True,
+    )
+    recurrence_days_of_week: Mapped[Optional[List[int]]] = mapped_column(
+        ARRAY(Integer),
+        nullable=True,
+    )
+    parent_schedule_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("daily_work_schedules.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     driver_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("users.id", ondelete="RESTRICT"),
@@ -324,6 +346,13 @@ class DailyWorkSchedule(Base):
         CheckConstraint(
             "status IN ('DRAFT', 'PUBLISHED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED')",
             name="ck_daily_work_schedules_valid_status",
+        ),
+        Index(
+            "uq_daily_schedule_parent_date",
+            "parent_schedule_id",
+            "work_date",
+            unique=True,
+            postgresql_where=text("parent_schedule_id IS NOT NULL"),
         ),
     )
 

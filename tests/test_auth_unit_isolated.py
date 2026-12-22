@@ -221,11 +221,24 @@ async def test_cors_allows_production_and_scoped_vercel_preview_rejects_arbitrar
                 headers={
                     "Origin": allowed_origin,
                     "Access-Control-Request-Method": "POST",
-                    "Access-Control-Request-Headers": "content-type",
+                    "Access-Control-Request-Headers": "content-type,authorization",
                 },
             )
             assert resp.status_code == 200
             assert resp.headers.get("access-control-allow-origin") == allowed_origin
+            assert resp.headers.get("access-control-allow-credentials") == "true"
+
+            me_resp = await client.options(
+                "/api/v1/users/me",
+                headers={
+                    "Origin": allowed_origin,
+                    "Access-Control-Request-Method": "GET",
+                    "Access-Control-Request-Headers": "content-type,authorization",
+                },
+            )
+            assert me_resp.status_code == 200
+            assert me_resp.headers.get("access-control-allow-origin") == allowed_origin
+            assert me_resp.headers.get("access-control-allow-credentials") == "true"
 
         blocked = await client.options(
             "/api/v1/auth/login",
