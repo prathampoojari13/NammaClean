@@ -27,6 +27,7 @@ import { CitizenBanner } from '../../components/dashboard/CitizenBanner';
 import { PublicVehicleMap } from '../../components/map/PublicVehicleMap';
 import { VehicleDetailsPanel } from '../../components/dashboard/VehicleDetailsPanel';
 import { DailyWorkforceSchedulingPanel } from '../../components/dashboard/DailyWorkforceSchedulingPanel';
+import { hasCurrentVehicleSignal } from '../../utils/publicMapFreshness';
 import { Button } from '../../components/ui/Button';
 import { Alert } from '../../components/ui/Alert';
 import { Spinner } from '../../components/ui/Spinner';
@@ -341,7 +342,7 @@ export const SupervisorDashboard: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    if (activeTab === 'drivers') {
+    if (activeTab === 'drivers' || activeTab === 'vehicles') {
       loadDrivers();
       loadFleetVehicles();
     }
@@ -1297,75 +1298,188 @@ export const SupervisorDashboard: React.FC = () => {
           )}
 
           {/* TAB 2: LIVE VEHICLE MONITORING MAP */}
-          {activeTab === 'vehicles' && (
-            <div style={{ width: '100%', minWidth: 0, display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-              <div
-                style={{
-                  backgroundColor: '#FFFFFF',
-                  padding: '1rem 1.5rem',
-                  borderRadius: '14px',
-                  border: '1px solid #D5E3D7',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  flexWrap: 'wrap',
-                  gap: '1rem',
-                }}
-              >
-                <div>
-                  <h3 style={{ margin: 0, fontSize: '1.15rem', fontWeight: 750, color: '#183B2A' }}>
-                    Fleet Telemetry & Operational Routing
-                  </h3>
-                  <p style={{ margin: '0.2rem 0 0', fontSize: '0.85rem', color: '#5A7565' }}>
-                    Real-time GPS vehicle positions, collection routes, and telemetry freshness.
-                  </p>
+          {activeTab === 'vehicles' && (() => {
+            const freshnessMins = mapSummary?.freshness_threshold_minutes ?? 15;
+            const totalMonitored = fleetVehicles.length;
+            let freshSignalsCount = 0;
+            let staleSignalsCount = 0;
+            let noSignalCount = 0;
+            let onDutyCount = 0;
+            let latestTelemetryMs: number | null = null;
+
+            for (const v of fleetVehicles) {
+              if (v.status === 'ON_DUTY' || v.status === 'COLLECTING') {
+                onDutyCount += 1;
+              }
+              const hasCoords =
+                v.latitude != null &&
+                v.longitude != null &&
+                Number.isFinite(Number(v.latitude)) &&
+                Number.isFinite(Number(v.longitude));
+              const tsMs = v.last_seen_at ? Date.parse(v.last_seen_at) : NaN;
+              if (Number.isFinite(tsMs) && (latestTelemetryMs === null || tsMs > latestTelemetryMs)) {
+                latestTelemetryMs = tsMs;
+              }
+              const isFresh = hasCurrentVehicleSignal(
+                {
+                  ...v,
+                  is_fresh:
+                    typeof v.is_fresh === 'boolean'
+                      ? v.is_fresh
+                      : Number.isFinite(tsMs) && Date.now() - tsMs <= freshnessMins * 60 * 1000,
+                },
+                freshnessMins
+              );
+              if (isFresh && hasCoords) {
+                freshSignalsCount += 1;
+              } else if (hasCoords && Number.isFinite(tsMs)) {
+                staleSignalsCount += 1;
+              } else {
+                noSignalCount += 1;
+              }
+            }
+
+            const latestTelemetryLabel =
+              latestTelemetryMs !== null
+                ? `${new Date(latestTelemetryMs).toLocaleTimeString('en-IN', {
+                    timeZone: 'Asia/Kolkata',
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    second: '2-digit',
+                    hour12: true,
+                  })} IST`
+                : 'No telemetry recorded';
+
+            const summaryCards = [
+              { label: 'Total Vehicles Monitored', value: totalMonitored, color: '#063321', bg: '#F8FAFC', border: '#D5E3D7' },
+              { label: 'Fresh Signals', value: freshSignalsCount, color: '#15803D', bg: '#F0FDF4', border: '#BBF7D0' },
+              { label: 'Stale Signals', value: staleSignalsCount, color: '#B45309', bg: '#FFFBEB', border: '#FDE68A' },
+              { label: 'No Signal', value: noSignalCount, color: '#475569', bg: '#F8FAFC', border: '#E2E8F0' },
+              { label: 'On-Duty Vehicles', value: onDutyCount, color: '#063321', bg: '#ECFDF5', border: '#A7F3D0' },
+            ];
+
+            return (
+              <div style={{ width: '100%', minWidth: 0, display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+                <div
+                  style={{
+                    backgroundColor: '#FFFFFF',
+                    padding: '1.1rem 1.5rem',
+                    borderRadius: '14px',
+                    border: '1px solid #D5E3D7',
+                    boxShadow: '0 2px 6px rgba(6, 51, 33, 0.04)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    flexWrap: 'wrap',
+                    gap: '1rem',
+                  }}
+                >
+                  <div>
+                    <h3 style={{ margin: 0, fontSize: '1.2rem', fontWeight: 800, color: '#063321' }}>
+                      Fleet Monitoring &amp; GPS Telemetry
+                    </h3>
+                    <p style={{ margin: '0.2rem 0 0', fontSize: '0.86rem', color: '#4B6356' }}>
+                      Monitor vehicle positions, signal freshness, and pilot-corridor routing.
+                    </p>
+                    <p style={{ margin: '0.3rem 0 0', fontSize: '0.75rem', color: '#64748B' }}>
+                      Demonstration platform &middot; No live BBMP GPS integration.
+                    </p>
+                  </div>
+
+                  <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '0.65rem' }}>
+                    <span
+                      style={{
+                        padding: '4px 10px',
+                        borderRadius: '999px',
+                        backgroundColor: '#E8F5E9',
+                        color: '#166534',
+                        fontSize: '0.74rem',
+                        fontWeight: 700,
+                        border: '1px solid #BBF7D0',
+                      }}
+                    >
+                      &#9679; Auto-polling every 15s
+                    </span>
+                    <span
+                      style={{
+                        padding: '4px 10px',
+                        borderRadius: '999px',
+                        backgroundColor: '#F8FAFC',
+                        color: '#334155',
+                        fontSize: '0.74rem',
+                        fontWeight: 600,
+                        border: '1px solid #CBD5E1',
+                      }}
+                    >
+                      Latest telemetry: <strong>{latestTelemetryLabel}</strong>
+                    </span>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => {
+                        loadMapSummary();
+                        loadFleetVehicles();
+                      }}
+                      style={{ fontSize: '0.82rem', padding: '6px 12px', borderColor: '#063321', color: '#063321' }}
+                    >
+                      <RefreshCw size={14} />
+                      <span>Refresh Telemetry</span>
+                    </Button>
+                  </div>
                 </div>
 
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem' }}>
-                  <span
-                    style={{
-                      padding: '4px 10px',
-                      borderRadius: '999px',
-                      backgroundColor: '#E8F5E9',
-                      color: '#2E7D32',
-                      fontSize: '0.75rem',
-                      fontWeight: 700,
-                    }}
-                  >
-                    ● 15s Auto Polling Active
-                  </span>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={() => loadMapSummary()}
-                    style={{ fontSize: '0.82rem', padding: '5px 10px' }}
-                  >
-                    <RefreshCw size={14} />
-                    <span>Refresh Telemetry</span>
-                  </Button>
+                {/* Compact Telemetry Summary Cards */}
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fit, minmax(165px, 1fr))',
+                    gap: '0.75rem',
+                  }}
+                >
+                  {summaryCards.map((card) => (
+                    <div
+                      key={card.label}
+                      style={{
+                        backgroundColor: card.bg,
+                        border: `1px solid ${card.border}`,
+                        borderRadius: '12px',
+                        padding: '0.85rem 1.05rem',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '0.2rem',
+                      }}
+                    >
+                      <span style={{ fontSize: '0.75rem', fontWeight: 600, color: '#475569' }}>
+                        {card.label}
+                      </span>
+                      <strong style={{ fontSize: '1.4rem', fontWeight: 800, color: card.color, lineHeight: 1.2 }}>
+                        {card.value}
+                      </strong>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Embedded PublicVehicleMap reusing existing map component */}
+                <div style={{ width: '100%', minWidth: 0 }}>
+                  <PublicVehicleMap
+                    selectedVehicle={selectedVehicle}
+                    onVehicleSelect={setSelectedVehicle}
+                    onSummaryLoaded={setMapSummary}
+                    complaints={reports}
+                    details={
+                      selectedVehicle ? (
+                        <VehicleDetailsPanel
+                          vehicle={selectedVehicle}
+                          freshnessMinutes={mapSummary?.freshness_threshold_minutes ?? null}
+                          onClose={() => setSelectedVehicle(null)}
+                        />
+                      ) : null
+                    }
+                  />
                 </div>
               </div>
-
-              {/* Embedded PublicVehicleMap reusing existing map component */}
-              <div style={{ width: '100%', minWidth: 0 }}>
-                <PublicVehicleMap
-                  selectedVehicle={selectedVehicle}
-                  onVehicleSelect={setSelectedVehicle}
-                  onSummaryLoaded={setMapSummary}
-                  complaints={reports}
-                  details={
-                    selectedVehicle ? (
-                      <VehicleDetailsPanel
-                        vehicle={selectedVehicle}
-                        freshnessMinutes={mapSummary?.freshness_threshold_minutes ?? null}
-                        onClose={() => setSelectedVehicle(null)}
-                      />
-                    ) : null
-                  }
-                />
-              </div>
-            </div>
-          )}
+            );
+          })()}
 
           {/* TAB 2.5: DRIVER MANAGEMENT */}
           {activeTab === 'drivers' && (

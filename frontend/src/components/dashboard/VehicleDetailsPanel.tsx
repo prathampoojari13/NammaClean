@@ -17,6 +17,19 @@ const formatLabel = (value: string) =>
     .map((word) => word.charAt(0) + word.slice(1).toLowerCase())
     .join(' ');
 
+const formatIstTimestamp = (timestamp?: string | null) => {
+  if (!timestamp) return 'No telemetry recorded';
+  const lastSeen = Date.parse(timestamp);
+  if (!Number.isFinite(lastSeen)) return 'No telemetry recorded';
+  return `${new Date(lastSeen).toLocaleTimeString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: true,
+  })} IST`;
+};
+
 const formatLastSeen = (timestamp?: string | null) => {
   if (!timestamp) return 'Unknown';
   const lastSeen = Date.parse(timestamp);
@@ -59,8 +72,10 @@ export const VehicleDetailsPanel: React.FC<VehicleDetailsPanelProps> = ({
 
   const rows = [
     { label: 'Type', value: formatLabel(vehicle.vehicle_type) },
-    { label: 'Status', value: telemetryFresh ? formatLabel(vehicle.status) : 'Signal stale', status: true },
-    { label: 'Last Updated', value: formatLastSeen(vehicle.last_seen_at) },
+    { label: 'Operational Status', value: formatLabel(vehicle.status), status: true },
+    { label: 'Signal Freshness', value: telemetryFresh ? 'Fresh Signal' : vehicle.last_seen_at ? 'Stale Signal' : 'No Signal', status: true },
+    { label: 'Last Telemetry (IST)', value: formatIstTimestamp(vehicle.last_seen_at) },
+    { label: 'Age', value: formatLastSeen(vehicle.last_seen_at) },
   ];
 
   if (distanceKm !== undefined && distanceKm !== null) {
@@ -121,9 +136,9 @@ export const VehicleDetailsPanel: React.FC<VehicleDetailsPanelProps> = ({
         <div className="nc-vehicle-details-location">
           <MapPin size={14} aria-hidden="true" />
           <span>
-            {telemetryFresh && vehicle.latitude != null && vehicle.longitude != null
-              ? `${vehicle.latitude.toFixed(4)}, ${vehicle.longitude.toFixed(4)}`
-              : 'No current signal'}
+            {vehicle.latitude != null && vehicle.longitude != null
+              ? `${telemetryFresh ? '' : 'Last known (stale): '}${vehicle.latitude.toFixed(5)}, ${vehicle.longitude.toFixed(5)}`
+              : 'No coordinates recorded'}
           </span>
         </div>
       </div>

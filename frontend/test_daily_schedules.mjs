@@ -117,4 +117,12 @@ test('DriverDashboard, WorkerDashboard, and CitizenSidebar wire My Work Schedule
   assert.doesNotMatch(workerDashSource, /Standard weekly recurring schedule applies/);
   assert.doesNotMatch(workerDashSource, /Standard Recurring Weekly Timetable/);
   assert.doesNotMatch(workerDashSource, /'07:00 - 14:00'/);
+  // Fleet Monitoring & GPS Telemetry console polish
+  assert.match(supervisorDashSource, /Fleet Monitoring &amp; GPS Telemetry/);
+  assert.match(supervisorDashSource, /Total Vehicles Monitored/);
+  assert.match(supervisorDashSource, /Fresh Signals/);
+  assert.match(supervisorDashSource, /Stale Signals/);
+  assert.match(supervisorDashSource, /No Signal/);
+  assert.match(supervisorDashSource, /On-Duty Vehicles/);
+  assert.match(supervisorDashSource, /Demonstration platform &middot; No live BBMP GPS integration\./);
 });
