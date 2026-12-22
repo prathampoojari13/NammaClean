@@ -1173,6 +1173,34 @@ class TestAttendanceOtpEmailLifecycle(unittest.TestCase):
             asyncio.run(stop_daily_schedule_recurrence(db_rec, draft, date(2026, 12, 23)))
         self.assertEqual(ctx_not_rec.exception.status_code, 409)
 
+    def test_list_my_daily_schedules_filters_to_user_and_excludes_cancelled(self):
+        """Ensure /daily-schedules/me query scopes strictly to user_id and excludes DRAFT/CANCELLED."""
+        from app.services.daily_schedule_service import list_my_daily_schedules
+
+        captured_sql = []
+
+        async def fake_execute(stmt):
+            captured_sql.append(str(stmt))
+            res = MagicMock()
+            res.scalars.return_value.unique.return_value.all.return_value = []
+            return res
+
+        db = MagicMock()
+        db.execute = fake_execute
+        with patch("app.services.daily_schedule_service.reconcile_expired_schedules", AsyncMock(return_value=0)), \
+             patch("app.services.daily_schedule_service.ensure_recurring_occurrences", AsyncMock(return_value=0)), \
+             patch("app.services.daily_schedule_service.serialize_daily_schedules", AsyncMock(return_value=[])):
+            out = asyncio.run(list_my_daily_schedules(db=db, user_id=self.worker_id))
+
+        self.assertEqual(out, [])
+        self.assertEqual(len(captured_sql), 1)
+        sql_text = captured_sql[0]
+        self.assertIn("driver_id", sql_text)
+        self.assertIn("daily_schedule_workers", sql_text)
+        self.assertIn("status IN", sql_text)
+        self.assertNotIn("CANCELLED", sql_text)
+        self.assertNotIn("DRAFT", sql_text)
+
 
 if __name__ == "__main__":
     unittest.main()

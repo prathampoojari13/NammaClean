@@ -14,7 +14,6 @@ import {
   RefreshCw,
   Send,
   ShieldCheck,
-  Truck,
   X,
 } from 'lucide-react';
 import { CitizenSidebar } from '../../components/layout/CitizenSidebar';
@@ -26,6 +25,11 @@ import {
   fetchMyDailySchedules,
   type DailyScheduleItem,
 } from '../../api/dailySchedules';
+import {
+  formatShiftDateLabel,
+  formatTime24To12,
+  resolveWorkerShiftSummary,
+} from '../../utils/workerShiftUtils';
 import { Button } from '../../components/ui/Button';
 import { Alert } from '../../components/ui/Alert';
 import { Spinner } from '../../components/ui/Spinner';
@@ -85,6 +89,13 @@ export const WorkerDashboard: React.FC = () => {
   const [isLoadingSubTab, setIsLoadingSubTab] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<WorkerTab>('dashboard');
+  const [now, setNow] = useState<Date>(() => new Date());
+
+  // Tick every minute so shift countdowns and attendance window states stay current
+  useEffect(() => {
+    const interval = window.setInterval(() => setNow(new Date()), 60_000);
+    return () => window.clearInterval(interval);
+  }, []);
 
   useEffect(() => {
     const tabParam = searchParams.get('tab') as WorkerTab | null;
@@ -191,18 +202,21 @@ export const WorkerDashboard: React.FC = () => {
       const user = await apiClient.get<UserType>('/users/me');
       setCurrentUser(user);
 
-      const [assignRes, attRes, schedRes, myDailyRes, unreadRes] = await Promise.all([
+      const [assignRes, attRes, schedRes, myDailyRes, histRes, unreadRes] = await Promise.all([
         getWorkerAssignment().catch(() => null),
         getWorkerTodayAttendance().catch(() => null),
         fetchWorkerSchedule().catch(() => null),
         fetchMyDailySchedules().catch(() => ({ items: [], total: 0 })),
+        fetchWorkerAttendanceHistory(5).catch(() => []),
         fetchUnreadCount().catch(() => 0),
       ]);
       setAssignment(assignRes);
       setTodayRecord(attRes);
       setScheduleData(schedRes);
       setMyDailySchedules(myDailyRes.items || []);
+      setHistoryRecords(histRes || []);
       setUnreadNotificationCount(unreadRes);
+      setNow(new Date());
     } catch {
       setActionNotice({
         type: 'danger',
@@ -467,14 +481,21 @@ export const WorkerDashboard: React.FC = () => {
 
   const isCheckedIn = Boolean(todayRecord && todayRecord.check_in_at);
   const isCheckedOut = Boolean(todayRecord && todayRecord.check_out_at);
-  const todayIstIso = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
-  const todayAssignedShift =
-    myDailySchedules.find(
-      (s) =>
-        s.work_date === todayIstIso &&
-        (s.status === 'PUBLISHED' || s.status === 'IN_PROGRESS' || s.status === 'COMPLETED')
-    ) || null;
-  const activeShiftWindowState = todayAssignedShift?.check_in_window_state || null;
+  const shiftSummary = resolveWorkerShiftSummary(myDailySchedules, now);
+  const {
+    mode: shiftMode,
+    todayIso: todayIstIso,
+    todayShift: todayAssignedShift,
+    nextUpcomingShift,
+    primaryShift,
+    windowInfo: primaryWindowInfo,
+    countdownText,
+    nextShiftHeading,
+  } = shiftSummary;
+  const canMarkAttendanceNow =
+    !isCheckedIn &&
+    shiftMode === 'TODAY_ACTIVE' &&
+    primaryWindowInfo?.state === 'OPEN';
 
   return (
     <div style={{ display: 'flex', minHeight: '100vh', backgroundColor: '#F5F9F5' }}>
@@ -607,14 +628,20 @@ export const WorkerDashboard: React.FC = () => {
                   <span className="nc-summary-copy">
                     <strong>
                       {todayAssignedShift
-                        ? `${todayAssignedShift.shift_start_time} - ${todayAssignedShift.shift_end_time}`
-                        : 'No Shift'}
+                        ? `${formatTime24To12(todayAssignedShift.shift_start_time)} - ${formatTime24To12(todayAssignedShift.shift_end_time)}`
+                        : shiftMode === 'UPCOMING_ONLY'
+                          ? 'No Shift Today'
+                          : 'No Upcoming Shifts'}
                     </strong>
-                    <span className="nc-summary-label">Today's Shift Hours</span>
-                    <span className="nc-summary-note" style={{ color: todayAssignedShift ? '#2E7D32' : '#64748B' }}>
+                    <span className="nc-summary-label">
+                      {todayAssignedShift ? "Today's Shift" : shiftMode === 'UPCOMING_ONLY' ? 'Next Assigned Shift' : 'Shift Schedule'}
+                    </span>
+                    <span className="nc-summary-note" style={{ color: todayAssignedShift || nextUpcomingShift ? '#2E7D32' : '#64748B' }}>
                       {todayAssignedShift
                         ? `${todayAssignedShift.work_date}${todayAssignedShift.is_overnight ? ' (Overnight)' : ''}`
-                        : 'No Shift Assigned →'}
+                        : nextUpcomingShift
+                          ? `${formatShiftDateLabel(nextUpcomingShift.work_date, todayIstIso)}, ${formatTime24To12(nextUpcomingShift.shift_start_time)} →`
+                          : 'Contact Ward Supervisor →'}
                     </span>
                   </span>
                 </article>
@@ -674,7 +701,7 @@ export const WorkerDashboard: React.FC = () => {
               {/* TAB 1: FIELD OVERVIEW */}
               {activeTab === 'dashboard' && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
-                  {/* Enhanced Mobile-First Shift Status Card */}
+                  {/* A. Today's Shift / Next Shift */}
                   <div
                     style={{
                       backgroundColor: '#FFFFFF',
@@ -687,9 +714,9 @@ export const WorkerDashboard: React.FC = () => {
                       gap: '1.25rem',
                     }}
                   >
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '1rem' }}>
-                      <div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
+                    <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', flexWrap: 'wrap', gap: '1rem' }}>
+                      <div style={{ flex: '1 1 320px' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', flexWrap: 'wrap' }}>
                           <span
                             style={{
                               padding: '4px 12px',
@@ -702,22 +729,30 @@ export const WorkerDashboard: React.FC = () => {
                                   ? todayRecord?.status === 'PRESENT'
                                     ? '#D1FAE5'
                                     : '#FEF3C7'
-                                  : activeShiftWindowState === 'OPEN'
-                                    ? '#DCFCE7'
-                                    : activeShiftWindowState === 'EXPIRED'
-                                      ? '#FEE2E2'
-                                      : '#F1F5F9',
+                                  : shiftMode === 'UPCOMING_ONLY'
+                                    ? '#DBEAFE'
+                                    : shiftMode === 'NONE'
+                                      ? '#F1F5F9'
+                                      : primaryWindowInfo?.state === 'OPEN'
+                                        ? '#DCFCE7'
+                                        : primaryWindowInfo?.state === 'EXPIRED'
+                                          ? '#FEE2E2'
+                                          : '#F1F5F9',
                               color: isCheckedOut
                                 ? '#065F46'
                                 : isCheckedIn
                                   ? todayRecord?.status === 'PRESENT'
                                     ? '#065F46'
                                     : '#92400E'
-                                  : activeShiftWindowState === 'OPEN'
-                                    ? '#15803D'
-                                    : activeShiftWindowState === 'EXPIRED'
-                                      ? '#B91C1C'
-                                      : '#475569',
+                                  : shiftMode === 'UPCOMING_ONLY'
+                                    ? '#1D4ED8'
+                                    : shiftMode === 'NONE'
+                                      ? '#475569'
+                                      : primaryWindowInfo?.state === 'OPEN'
+                                        ? '#15803D'
+                                        : primaryWindowInfo?.state === 'EXPIRED'
+                                          ? '#B91C1C'
+                                          : '#475569',
                             }}
                           >
                             {isCheckedOut
@@ -726,38 +761,68 @@ export const WorkerDashboard: React.FC = () => {
                                 ? todayRecord?.status === 'PRESENT'
                                   ? 'On Duty (Verified)'
                                   : 'Exception Review Pending'
-                                : !todayAssignedShift
-                                  ? 'No Shift Assigned'
-                                  : activeShiftWindowState === 'OPEN'
-                                    ? 'Check-In Open (30m)'
-                                    : activeShiftWindowState === 'NOT_OPEN'
-                                      ? 'Window Not Open'
-                                      : activeShiftWindowState === 'EXPIRED'
-                                        ? 'Window Expired'
-                                        : 'Scheduled'}
+                                : shiftMode === 'UPCOMING_ONLY'
+                                  ? 'No Shift Today'
+                                  : shiftMode === 'NONE'
+                                    ? 'No Upcoming Shifts'
+                                    : primaryWindowInfo?.label || 'Scheduled'}
                           </span>
                           <h3 style={{ margin: 0, fontSize: '1.25rem', fontWeight: 800, color: '#183B2A' }}>
                             {isCheckedOut
-                              ? 'Today’s Shift Concluded'
+                              ? "Today's Shift Concluded"
                               : isCheckedIn
                                 ? 'You are Active on Field Duty'
-                                : 'Daily Muster Roll-Call Check-In'}
+                                : shiftMode === 'UPCOMING_ONLY' && nextShiftHeading
+                                  ? nextShiftHeading
+                                  : shiftMode === 'NONE'
+                                    ? 'No Upcoming Shifts'
+                                    : "Today's Shift"}
                           </h3>
                         </div>
-                        <p style={{ margin: '0.35rem 0 0', fontSize: '0.88rem', color: '#5A7565' }}>
+
+                        {countdownText && !isCheckedIn && (
+                          <div
+                            style={{
+                              marginTop: '0.55rem',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '0.4rem',
+                              padding: '0.35rem 0.75rem',
+                              borderRadius: '10px',
+                              backgroundColor: '#EFF6FF',
+                              border: '1px solid #BFDBFE',
+                              color: '#1E40AF',
+                              fontSize: '0.9rem',
+                              fontWeight: 700,
+                            }}
+                          >
+                            <Clock size={15} />
+                            <span>{countdownText}</span>
+                          </div>
+                        )}
+
+                        <p style={{ margin: '0.5rem 0 0', fontSize: '0.88rem', color: '#5A7565' }}>
                           {isCheckedOut
-                            ? `Shift successfully recorded. Total duration worked: ${Math.floor((todayRecord?.duration_minutes || 0) / 60)}h ${(todayRecord?.duration_minutes || 0) % 60}m.`
+                            ? `Shift recorded. Total duration worked: ${Math.floor((todayRecord?.duration_minutes || 0) / 60)}h ${(todayRecord?.duration_minutes || 0) % 60}m.`
                             : isCheckedIn
-                              ? `Checked in at ${new Date(todayRecord?.check_in_at || '').toLocaleTimeString()} at ${assignment?.muster_point_name || 'Assigned Depot'}.`
-                              : todayAssignedShift
-                                ? `Assigned shift: ${todayAssignedShift.work_date} (${todayAssignedShift.shift_start_time} – ${todayAssignedShift.shift_end_time} IST). Verify presence via Email OTP and GPS within 30 minutes of shift start.`
-                                : 'No published daily shift is assigned to you for today. Please contact your Ward Supervisor.'}
+                              ? `Checked in at ${new Date(todayRecord?.check_in_at || '').toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hour12: true })} IST at ${assignment?.muster_point_name || 'Assigned Depot'}.`
+                              : shiftMode === 'UPCOMING_ONLY' && primaryWindowInfo && nextUpcomingShift
+                                ? `Check-in opens: ${primaryWindowInfo.opensLabel} — Check-in closes: ${primaryWindowInfo.closesLabel}. Attendance becomes available when your shift starts.`
+                                : shiftMode === 'NONE'
+                                  ? 'No upcoming daily shifts are currently assigned to you. Please contact your Ward Supervisor.'
+                                  : primaryWindowInfo?.state === 'OPEN'
+                                    ? `Check-in is open now (${primaryWindowInfo.opensLabel} – ${primaryWindowInfo.closesLabel}). Verify your Email OTP and GPS location within the 150-metre muster geofence.`
+                                    : primaryWindowInfo?.state === 'NOT_OPEN'
+                                      ? `Attendance is not open yet. Check-in opens: ${primaryWindowInfo.opensLabel} and closes: ${primaryWindowInfo.closesLabel}.`
+                                      : primaryWindowInfo?.state === 'EXPIRED'
+                                        ? `The 30-minute check-in window (${primaryWindowInfo.opensLabel} – ${primaryWindowInfo.closesLabel}) has ended. Normal check-in is no longer permitted — contact your Ward Supervisor if you need an exception review.`
+                                        : 'No shift scheduled.'}
                         </p>
                       </div>
 
                       {/* Large Touch Action Buttons (>= 48px target) */}
                       <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap' }}>
-                        {!isCheckedIn ? (
+                        {!isCheckedIn && canMarkAttendanceNow ? (
                           <Button
                             type="button"
                             variant="primary"
@@ -774,7 +839,7 @@ export const WorkerDashboard: React.FC = () => {
                             <ShieldCheck size={20} />
                             <span>Mark Attendance (Email OTP & GPS)</span>
                           </Button>
-                        ) : !isCheckedOut ? (
+                        ) : isCheckedIn && !isCheckedOut ? (
                           <Button
                             type="button"
                             variant="outline"
@@ -802,7 +867,7 @@ export const WorkerDashboard: React.FC = () => {
                               </>
                             )}
                           </Button>
-                        ) : (
+                        ) : isCheckedOut ? (
                           <div
                             style={{
                               minHeight: '48px',
@@ -819,204 +884,189 @@ export const WorkerDashboard: React.FC = () => {
                           >
                             <CheckCircle2 size={20} />
                             <span>
-                              Shift Concluded — Duration: {Math.floor((todayRecord?.duration_minutes || 0) / 60)}h{' '}
+                              Shift Concluded — {Math.floor((todayRecord?.duration_minutes || 0) / 60)}h{' '}
                               {(todayRecord?.duration_minutes || 0) % 60}m
                             </span>
                           </div>
-                        )}
+                        ) : null}
                       </div>
                     </div>
 
-                    {/* Shift & Window Timing Grid */}
-                    <div
-                      style={{
-                        display: 'grid',
-                        gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
-                        gap: '1rem',
-                        backgroundColor: '#F8FAFC',
-                        padding: '1rem 1.25rem',
-                        borderRadius: '12px',
-                        fontSize: '0.86rem',
-                      }}
-                    >
-                      <div>
-                        <div style={{ color: '#64748B', fontWeight: 600 }}>Shift Hours (IST)</div>
-                        <strong style={{ color: '#1E293B', fontSize: '0.95rem' }}>
-                          {todayAssignedShift
-                            ? `${todayAssignedShift.shift_start_time} – ${todayAssignedShift.shift_end_time}`
-                            : 'No Shift Assigned'}
-                        </strong>
+                    {/* Shift Details & Attendance Window Grid */}
+                    {primaryShift && (
+                      <div
+                        style={{
+                          display: 'grid',
+                          gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))',
+                          gap: '0.9rem',
+                          backgroundColor: '#F8FAFC',
+                          padding: '1rem 1.25rem',
+                          borderRadius: '12px',
+                          fontSize: '0.86rem',
+                        }}
+                      >
+                        <div>
+                          <div style={{ color: '#64748B', fontWeight: 600 }}>Date &amp; Shift (IST)</div>
+                          <strong style={{ color: '#1E293B', fontSize: '0.94rem' }}>
+                            {formatShiftDateLabel(primaryShift.work_date, todayIstIso)} ({primaryShift.work_date})
+                          </strong>
+                          <div style={{ color: '#334155', fontSize: '0.82rem', marginTop: '0.15rem' }}>
+                            {formatTime24To12(primaryShift.shift_start_time)} – {formatTime24To12(primaryShift.shift_end_time)}
+                            {primaryShift.is_overnight ? ' (Overnight)' : ''}
+                          </div>
+                        </div>
+                        <div>
+                          <div style={{ color: '#64748B', fontWeight: 600 }}>Attendance Window (30m)</div>
+                          <strong style={{ color: '#1E293B', fontSize: '0.9rem' }}>
+                            {primaryWindowInfo ? `Check-in opens: ${primaryWindowInfo.opensLabel}` : '—'}
+                          </strong>
+                          <div style={{ color: '#334155', fontSize: '0.82rem', marginTop: '0.15rem' }}>
+                            {primaryWindowInfo ? `Check-in closes: ${primaryWindowInfo.closesLabel}` : '—'}
+                          </div>
+                        </div>
+                        <div>
+                          <div style={{ color: '#64748B', fontWeight: 600 }}>Vehicle</div>
+                          <strong style={{ color: '#1E293B', fontSize: '0.94rem' }}>
+                            {primaryShift.vehicle_registration || 'Not assigned'}
+                          </strong>
+                        </div>
+                        <div>
+                          <div style={{ color: '#64748B', fontWeight: 600 }}>Route</div>
+                          <strong style={{ color: '#0369A1', fontSize: '0.94rem' }}>
+                            {primaryShift.route_name || 'Not assigned'}
+                          </strong>
+                        </div>
+                        <div>
+                          <div style={{ color: '#64748B', fontWeight: 600 }}>Muster Station</div>
+                          <strong style={{ color: '#1E293B', fontSize: '0.94rem' }}>
+                            {primaryShift.muster_point_name || assignment?.muster_point_name || 'Ward Default'}
+                          </strong>
+                          <div style={{ color: '#64748B', fontSize: '0.78rem', marginTop: '0.15rem' }}>
+                            {assignment?.geofence_radius_meters || 150}m GPS geofence
+                          </div>
+                        </div>
                       </div>
-                      <div>
-                        <div style={{ color: '#64748B', fontWeight: 600 }}>Check-In Window (30m)</div>
-                        <strong style={{ color: '#1E293B', fontSize: '0.95rem' }}>
-                          {todayAssignedShift?.check_in_opens_at && todayAssignedShift?.check_in_closes_at
-                            ? `${new Date(todayAssignedShift.check_in_opens_at).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hour12: false })} – ${new Date(todayAssignedShift.check_in_closes_at).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hour12: false })}`
-                            : '—'}
-                        </strong>
-                      </div>
-                      <div>
-                        <div style={{ color: '#64748B', fontWeight: 600 }}>Work Date</div>
-                        <strong style={{ color: '#1E293B', fontSize: '0.95rem' }}>
-                          {todayAssignedShift?.work_date || todayIstIso}
-                        </strong>
-                      </div>
-                      <div>
-                        <div style={{ color: '#64748B', fontWeight: 600 }}>Assigned Route</div>
-                        <strong style={{ color: '#0369A1', fontSize: '0.95rem' }}>
-                          {todayAssignedShift?.route_name || assignment?.ward_name || 'Unassigned'}
-                        </strong>
-                      </div>
-                    </div>
+                    )}
                   </div>
 
-                  {/* Two Column Layout: Assignment Details & Quick Navigation */}
+                  {/* B. Assigned Daily Work Schedules */}
+                  <MyDailyScheduleCard
+                    title="Assigned Daily Work Schedules"
+                    schedules={myDailySchedules}
+                    onRefresh={loadWorkerData}
+                    now={now}
+                  />
+
+                  {/* C. Attendance History (recent records) */}
                   <div
                     style={{
-                      display: 'grid',
-                      gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))',
-                      gap: '1.5rem',
+                      backgroundColor: '#FFFFFF',
+                      borderRadius: '16px',
+                      padding: '1.5rem',
+                      border: '1px solid #D5E3D7',
+                      boxShadow: '0 2px 8px rgba(0,0,0,0.03)',
                     }}
                   >
-                    {/* Today's Assignment Card */}
                     <div
                       style={{
-                        backgroundColor: '#FFFFFF',
-                        borderRadius: '16px',
-                        padding: '1.5rem',
-                        border: '1px solid #D5E3D7',
-                        boxShadow: '0 2px 8px rgba(0,0,0,0.03)',
                         display: 'flex',
-                        flexDirection: 'column',
-                        gap: '1rem',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        flexWrap: 'wrap',
+                        gap: '0.75rem',
+                        marginBottom: '1rem',
                       }}
                     >
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
-                        <div
-                          style={{
-                            width: '40px',
-                            height: '40px',
-                            borderRadius: '10px',
-                            backgroundColor: '#E8F5E9',
-                            color: '#2E7D32',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                          }}
-                        >
-                          <MapPin size={22} />
-                        </div>
-                        <div>
-                          <h4 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 750, color: '#183B2A' }}>
-                            Assigned Muster Station
-                          </h4>
-                          <div style={{ fontSize: '0.78rem', color: '#5A7565' }}>
-                            {assignment?.ward_name ? `BBMP Ward — ${assignment.ward_name}` : 'Ward Depot'}
-                          </div>
-                        </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem' }}>
+                        <CalendarCheck size={20} color="#1B4D3E" />
+                        <h2 style={{ margin: 0, fontSize: '1.15rem', fontWeight: 750, color: '#183B2A' }}>
+                          Attendance History
+                        </h2>
                       </div>
-
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem', backgroundColor: '#F8FAFC', padding: '1rem', borderRadius: '12px', fontSize: '0.88rem' }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                          <span style={{ color: '#64748B' }}>Depot Name:</span>
-                          <strong style={{ color: '#1E293B' }}>{assignment?.muster_point_name || 'Ward Muster Depot'}</strong>
-                        </div>
-                        <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                          <span style={{ color: '#64748B' }}>Geofence Radius:</span>
-                          <strong style={{ color: '#1E293B' }}>{assignment?.geofence_radius_meters || 150} meters</strong>
-                        </div>
-                        <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                          <span style={{ color: '#64748B' }}>Assigned Ward:</span>
-                          <strong style={{ color: '#1E293B' }}>{assignment?.ward_name || 'Bengaluru'}</strong>
-                        </div>
-                      </div>
-
                       <Button
                         type="button"
                         variant="outline"
                         onClick={() => {
-                          setActiveTab('schedule');
-                          setSearchParams({ tab: 'schedule' });
+                          setActiveTab('history');
+                          setSearchParams({ tab: 'history' });
                         }}
-                        style={{ width: '100%', justifyContent: 'center', fontSize: '0.85rem' }}
+                        style={{ fontSize: '0.82rem', padding: '6px 12px' }}
                       >
-                        <span>View Assigned Daily Shifts</span>
-                        <ArrowRight size={15} />
+                        <span>View Full History</span>
+                        <ArrowRight size={14} />
                       </Button>
                     </div>
 
-                    {/* Assigned Vehicle & Route Card */}
-                    <div
-                      style={{
-                        backgroundColor: '#FFFFFF',
-                        borderRadius: '16px',
-                        padding: '1.5rem',
-                        border: '1px solid #D5E3D7',
-                        boxShadow: '0 2px 8px rgba(0,0,0,0.03)',
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: '1rem',
-                      }}
-                    >
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
-                        <div
-                          style={{
-                            width: '40px',
-                            height: '40px',
-                            borderRadius: '10px',
-                            backgroundColor: '#E0F2FE',
-                            color: '#0284C7',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                          }}
-                        >
-                          <Truck size={22} />
-                        </div>
-                        <div>
-                          <h4 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 750, color: '#183B2A' }}>
-                            Assigned Route & Fleet
-                          </h4>
-                          <div style={{ fontSize: '0.78rem', color: '#5A7565' }}>
-                            Daily Waste Collection Route
-                          </div>
-                        </div>
-                      </div>
-
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem', backgroundColor: '#F8FAFC', padding: '1rem', borderRadius: '12px', fontSize: '0.88rem' }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                          <span style={{ color: '#64748B' }}>Route Code:</span>
-                          <strong style={{ color: '#1E293B' }}>
-                            {scheduleData?.route_name || (assignment?.ward_name ? `${assignment.ward_name} Collection Route` : 'Ward General Route')}
-                          </strong>
-                        </div>
-                        <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                          <span style={{ color: '#64748B' }}>Vehicle Type:</span>
-                          <strong style={{ color: '#1E293B' }}>
-                            {currentUser?.role === 'DRIVER' ? 'Compactor Truck' : 'Auto Tipper (Door-to-Door)'}
-                          </strong>
-                        </div>
-                        <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                          <span style={{ color: '#64748B' }}>Shift Turnout:</span>
-                          <strong style={{ color: isCheckedIn ? '#059669' : '#D97706' }}>
-                            {isCheckedIn ? 'Checked In' : 'Pending Roll-Call'}
-                          </strong>
-                        </div>
-                      </div>
-
-                      <Button
-                        type="button"
-                        variant="outline"
-                        onClick={() => {
-                          setActiveTab('route');
-                          setSearchParams({ tab: 'route' });
+                    {historyRecords.length === 0 ? (
+                      <div
+                        style={{
+                          padding: '1.25rem',
+                          borderRadius: '12px',
+                          backgroundColor: '#F8FAFC',
+                          border: '1px dashed #CBD5E1',
+                          color: '#64748B',
+                          fontSize: '0.9rem',
                         }}
-                        style={{ width: '100%', justifyContent: 'center', fontSize: '0.85rem' }}
                       >
-                        <span>Inspect Route Map & Stops</span>
-                        <ArrowRight size={15} />
-                      </Button>
-                    </div>
+                        No attendance records recorded yet.
+                      </div>
+                    ) : (
+                      <div style={{ overflowX: 'auto' }}>
+                        <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.86rem' }}>
+                          <thead>
+                            <tr style={{ backgroundColor: '#F8FAFC', borderBottom: '1px solid #E2E8F0', color: '#475569' }}>
+                              <th style={{ padding: '0.65rem 0.85rem', fontWeight: 700 }}>Date</th>
+                              <th style={{ padding: '0.65rem 0.85rem', fontWeight: 700 }}>Check-In</th>
+                              <th style={{ padding: '0.65rem 0.85rem', fontWeight: 700 }}>Check-Out</th>
+                              <th style={{ padding: '0.65rem 0.85rem', fontWeight: 700 }}>Status</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {historyRecords.slice(0, 5).map((rec) => (
+                              <tr key={rec.id} style={{ borderBottom: '1px solid #F1F5F9' }}>
+                                <td style={{ padding: '0.65rem 0.85rem', fontWeight: 600, color: '#1E293B' }}>
+                                  {rec.attendance_date}
+                                </td>
+                                <td style={{ padding: '0.65rem 0.85rem', color: '#334155' }}>
+                                  {rec.check_in_at
+                                    ? new Date(rec.check_in_at).toLocaleTimeString('en-IN', {
+                                        timeZone: 'Asia/Kolkata',
+                                        hour: '2-digit',
+                                        minute: '2-digit',
+                                        hour12: true,
+                                      })
+                                    : '—'}
+                                </td>
+                                <td style={{ padding: '0.65rem 0.85rem', color: '#334155' }}>
+                                  {rec.check_out_at
+                                    ? new Date(rec.check_out_at).toLocaleTimeString('en-IN', {
+                                        timeZone: 'Asia/Kolkata',
+                                        hour: '2-digit',
+                                        minute: '2-digit',
+                                        hour12: true,
+                                      })
+                                    : '—'}
+                                </td>
+                                <td style={{ padding: '0.65rem 0.85rem' }}>
+                                  <span
+                                    style={{
+                                      padding: '2px 8px',
+                                      borderRadius: '999px',
+                                      fontSize: '0.75rem',
+                                      fontWeight: 700,
+                                      backgroundColor: rec.status === 'PRESENT' ? '#DCFCE7' : '#FEF3C7',
+                                      color: rec.status === 'PRESENT' ? '#166534' : '#92400E',
+                                    }}
+                                  >
+                                    {rec.status}
+                                  </span>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
                   </div>
                 </div>
               )}
@@ -1024,7 +1074,12 @@ export const WorkerDashboard: React.FC = () => {
               {/* TAB 2: MY SCHEDULE */}
               {activeTab === 'schedule' && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
-                  <MyDailyScheduleCard title="Assigned Daily Work Schedules" />
+                  <MyDailyScheduleCard
+                    title="Assigned Daily Work Schedules"
+                    schedules={myDailySchedules}
+                    onRefresh={loadWorkerData}
+                    now={now}
+                  />
                 </div>
               )}
 

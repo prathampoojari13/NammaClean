@@ -84,7 +84,8 @@ test('DriverDashboard, WorkerDashboard, and CitizenSidebar wire My Work Schedule
   assert.match(driverDashSource, /MyDailyScheduleCard/);
   assert.match(workerDashSource, /MyDailyScheduleCard/);
   assert.match(myScheduleCardSource, /fetchMyDailySchedules/);
-  assert.match(myScheduleCardSource, /Check-in window \(30 min\)/);
+  assert.match(myScheduleCardSource, /Check-in opens:/);
+  assert.match(myScheduleCardSource, /Check-in closes:/);
   assert.match(schedulingPanelSource, /Repeat Daily \(Recurring Shift Template\)/);
   assert.match(schedulingPanelSource, /Recurring Template/);
   assert.match(schedulingPanelSource, /Daily Occurrence/);
