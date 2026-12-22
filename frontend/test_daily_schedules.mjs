@@ -148,6 +148,8 @@ test('DriverDashboard, WorkerDashboard, and CitizenSidebar wire My Work Schedule
   assert.match(supervisorDashSource, /EditProfileModal/);
   assert.match(editProfileModalSource, /\/users\/me/);
   assert.match(editProfileModalSource, /Save Changes/);
+  assert.match(editProfileModalSource, /createPortal\(/);
+  assert.match(editProfileModalSource, /zIndex:\s*9999/);
   assert.doesNotMatch(editProfileModalSource, /ward_id:/);
   assert.doesNotMatch(editProfileModalSource, /role:/);
 });

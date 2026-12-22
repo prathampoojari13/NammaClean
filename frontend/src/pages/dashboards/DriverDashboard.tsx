@@ -1476,7 +1476,7 @@ export const DriverDashboard: React.FC = () => {
                       <p style={{ fontSize: '0.88rem', color: '#5A7565', lineHeight: 1.5, margin: '0 0 1.25rem' }}>
                         {isOnDuty
                           ? 'Your shift is currently active. High-frequency GPS telemetry is being transmitted periodically to city official command.'
-                          : 'Start your shift to activate live GPS broadcasting and assign your vehicle as on-duty.'}
+                          : 'Step 1: Complete OTP & GPS check-in during your 30-minute shift window (marks your shift In Progress). Step 2: Click Start Duty Shift to set your vehicle On Duty and begin GPS broadcasting.'}
                       </p>
 
                       {isOnDuty && driverContext?.duty_start_time && (
