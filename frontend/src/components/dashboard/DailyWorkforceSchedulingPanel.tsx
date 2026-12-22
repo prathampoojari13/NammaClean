@@ -76,6 +76,8 @@ export const DailyWorkforceSchedulingPanel: React.FC<DailyWorkforceSchedulingPan
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<DailyScheduleItem | null>(null);
+  const [deleteErrorMsg, setDeleteErrorMsg] = useState<string | null>(null);
 
   // Form state
   const [isFormOpen, setIsFormOpen] = useState(false);
@@ -228,6 +230,45 @@ export const DailyWorkforceSchedulingPanel: React.FC<DailyWorkforceSchedulingPan
       setIsSubmitting(false);
     }
   };
+
+  const openDeleteDialog = (item: DailyScheduleItem) => {
+    setDeleteErrorMsg(null);
+    setDeleteTarget(item);
+  };
+
+  const closeDeleteDialog = () => {
+    if (isSubmitting) return;
+    setDeleteTarget(null);
+    setDeleteErrorMsg(null);
+  };
+
+  const confirmDeleteShift = async () => {
+    if (!deleteTarget || isSubmitting) return;
+    setIsSubmitting(true);
+    setDeleteErrorMsg(null);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      await deleteDailySchedule(deleteTarget.id);
+      const removedLabel = `${deleteTarget.work_date} (${deleteTarget.shift_start_time}–${deleteTarget.shift_end_time})`;
+      setDeleteTarget(null);
+      setSuccessMsg(`Draft shift ${removedLabel} deleted.`);
+      await loadData();
+    } catch (err: any) {
+      const msg =
+        err?.detail ||
+        err?.response?.data?.detail ||
+        err?.message ||
+        'Unable to delete this shift.';
+      setDeleteErrorMsg(msg);
+      setErrorMsg(msg);
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const canPermanentlyDelete = (sched: DailyScheduleItem) =>
+    sched.status === 'DRAFT' && sched.attendance_linked_count === 0;
 
   const handleAction = async (
     action: 'publish' | 'start' | 'complete' | 'cancel' | 'delete' | 'stop-recurrence',
@@ -885,12 +926,19 @@ export const DailyWorkforceSchedulingPanel: React.FC<DailyWorkforceSchedulingPan
                         Cancel Shift
                       </Button>
                     )}
-                    {sched.status === 'DRAFT' && sched.attendance_linked_count === 0 && (
-                      <Button variant="secondary" onClick={() => handleAction('delete', sched.id)} disabled={isSubmitting}>
-                        <Trash2 size={14} />
-                        Delete Draft
-                      </Button>
-                    )}
+                    <Button
+                      variant="secondary"
+                      onClick={() => openDeleteDialog(sched)}
+                      disabled={isSubmitting}
+                      style={{
+                        borderColor: '#FCA5A5',
+                        color: '#B91C1C',
+                        backgroundColor: '#FEF2F2',
+                      }}
+                    >
+                      <Trash2 size={14} />
+                      Delete Shift
+                    </Button>
                   </div>
                 </div>
 
@@ -967,6 +1015,173 @@ export const DailyWorkforceSchedulingPanel: React.FC<DailyWorkforceSchedulingPan
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* Delete Shift Confirmation / History Protection Dialog */}
+      {deleteTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-shift-dialog-title"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(15, 23, 42, 0.5)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '1rem',
+            zIndex: 1000,
+          }}
+        >
+          <div
+            style={{
+              backgroundColor: '#FFFFFF',
+              borderRadius: '16px',
+              padding: '1.5rem',
+              width: 'min(100%, 480px)',
+              boxShadow: '0 20px 50px rgba(15, 23, 42, 0.25)',
+              border: '1px solid #E2E8F0',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '1rem',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+              <div
+                style={{
+                  padding: '8px',
+                  borderRadius: '10px',
+                  backgroundColor: '#FEE2E2',
+                  color: '#B91C1C',
+                }}
+              >
+                <Trash2 size={18} />
+              </div>
+              <h3
+                id="delete-shift-dialog-title"
+                style={{ margin: 0, fontSize: '1.1rem', fontWeight: 750, color: '#0F172A' }}
+              >
+                {canPermanentlyDelete(deleteTarget)
+                  ? 'Delete this daily shift?'
+                  : 'Shift cannot be permanently deleted'}
+              </h3>
+            </div>
+
+            <div
+              style={{
+                backgroundColor: '#F8FAFC',
+                borderRadius: '12px',
+                border: '1px solid #E2E8F0',
+                padding: '0.85rem 1rem',
+                fontSize: '0.85rem',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '0.35rem',
+                color: '#334155',
+              }}
+            >
+              <div>
+                <strong>Date &amp; Time:</strong> {deleteTarget.work_date} &bull;{' '}
+                {deleteTarget.shift_start_time} – {deleteTarget.shift_end_time} IST
+              </div>
+              <div>
+                <strong>Status:</strong> {deleteTarget.status.replace('_', ' ')}
+              </div>
+              <div>
+                <strong>Driver:</strong>{' '}
+                {deleteTarget.driver_name || deleteTarget.driver_email || 'Unassigned'}
+              </div>
+              <div>
+                <strong>Vehicle:</strong>{' '}
+                {deleteTarget.vehicle_registration
+                  ? `${deleteTarget.vehicle_registration}${deleteTarget.vehicle_type ? ` (${deleteTarget.vehicle_type})` : ''}`
+                  : 'Unassigned'}
+              </div>
+              <div>
+                <strong>Route:</strong>{' '}
+                {deleteTarget.route_name
+                  ? `${deleteTarget.route_name}${deleteTarget.route_code ? ` (${deleteTarget.route_code})` : ''}`
+                  : 'Unassigned'}
+              </div>
+              <div>
+                <strong>Operational Ward:</strong>{' '}
+                {deleteTarget.ward_name || wardName || deleteTarget.ward_code || 'Assigned Ward'}
+              </div>
+            </div>
+
+            {canPermanentlyDelete(deleteTarget) ? (
+              <div
+                style={{
+                  fontSize: '0.84rem',
+                  color: '#991B1B',
+                  backgroundColor: '#FEF2F2',
+                  border: '1px solid #FECACA',
+                  borderRadius: '10px',
+                  padding: '0.65rem 0.85rem',
+                }}
+              >
+                Deleting this draft shift will remove its assignments and visibility. If this shift is a recurring template with generated occurrences, deletion will be blocked to preserve future shifts.
+              </div>
+            ) : (
+              <div
+                style={{
+                  fontSize: '0.84rem',
+                  color: '#92400E',
+                  backgroundColor: '#FFFBEB',
+                  border: '1px solid #FDE68A',
+                  borderRadius: '10px',
+                  padding: '0.65rem 0.85rem',
+                }}
+              >
+                {deleteTarget.status === 'COMPLETED'
+                  ? 'Completed shifts and operational attendance history must be preserved and cannot be permanently deleted.'
+                  : deleteTarget.attendance_linked_count > 0
+                    ? 'This shift has linked attendance records and cannot be permanently deleted.'
+                    : deleteTarget.status === 'CANCELLED'
+                      ? 'This shift is already cancelled and retained for audit history.'
+                      : 'Only DRAFT shifts with no attendance or generated occurrences can be permanently deleted. Use Cancel Shift to stop this published/in-progress shift while preserving audit history.'}
+              </div>
+            )}
+
+            {deleteErrorMsg && <Alert type="danger">{deleteErrorMsg}</Alert>}
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.65rem', flexWrap: 'wrap' }}>
+              <Button variant="secondary" onClick={closeDeleteDialog} disabled={isSubmitting}>
+                Keep Shift
+              </Button>
+              {canPermanentlyDelete(deleteTarget) ? (
+                <Button
+                  onClick={confirmDeleteShift}
+                  disabled={isSubmitting}
+                  style={{
+                    backgroundColor: '#DC2626',
+                    borderColor: '#DC2626',
+                    color: '#FFFFFF',
+                  }}
+                >
+                  <Trash2 size={14} />
+                  {isSubmitting ? 'Deleting...' : 'Delete Shift'}
+                </Button>
+              ) : (
+                (deleteTarget.status === 'PUBLISHED' || deleteTarget.status === 'IN_PROGRESS') && (
+                  <Button
+                    variant="secondary"
+                    disabled={isSubmitting}
+                    onClick={async () => {
+                      const id = deleteTarget.id;
+                      setDeleteTarget(null);
+                      await handleAction('cancel', id);
+                    }}
+                  >
+                    <XCircle size={14} />
+                    Cancel Shift Instead
+                  </Button>
+                )
+              )}
+            </div>
+          </div>
         </div>
       )}
     </div>

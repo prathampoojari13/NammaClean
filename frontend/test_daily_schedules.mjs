@@ -93,7 +93,10 @@ test('DriverDashboard, WorkerDashboard, and CitizenSidebar wire My Work Schedule
   assert.match(schedulingPanelSource, /Window Expired/);
   assert.match(schedulingPanelSource, /Stop Recurrence/);
   assert.match(schedulingPanelSource, /Cancel Shift/);
-  assert.match(schedulingPanelSource, /Delete Draft/);
+  assert.match(schedulingPanelSource, /Delete Shift/);
+  assert.match(schedulingPanelSource, /Delete this daily shift\?/);
+  assert.match(schedulingPanelSource, /Keep Shift/);
+  assert.match(schedulingPanelSource, /Completed shifts and operational attendance history must be preserved/);
   // Regression guard: legacy weekly timetable must be removed from WorkerDashboard schedule tab
   assert.doesNotMatch(workerDashSource, /Weekly Recurring Schedule & Shift Rules/);
   assert.doesNotMatch(workerDashSource, /Standard weekly recurring schedule applies/);
