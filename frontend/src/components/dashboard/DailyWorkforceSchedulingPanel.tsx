@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Calendar,
   CheckCircle2,
@@ -80,8 +80,11 @@ export const DailyWorkforceSchedulingPanel: React.FC<DailyWorkforceSchedulingPan
   const [deleteErrorMsg, setDeleteErrorMsg] = useState<string | null>(null);
 
   // Form state
+  const formRef = useRef<HTMLDivElement | null>(null);
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingScheduleId, setEditingScheduleId] = useState<string | null>(null);
+  const [editingSchedule, setEditingSchedule] = useState<DailyScheduleItem | null>(null);
+  const [formErrorMsg, setFormErrorMsg] = useState<string | null>(null);
   const [workDate, setWorkDate] = useState<string>(getTodayIso());
   const [shiftStartTime, setShiftStartTime] = useState<string>('07:00');
   const [shiftEndTime, setShiftEndTime] = useState<string>('14:00');
@@ -125,6 +128,8 @@ export const DailyWorkforceSchedulingPanel: React.FC<DailyWorkforceSchedulingPan
 
   const resetForm = () => {
     setEditingScheduleId(null);
+    setEditingSchedule(null);
+    setFormErrorMsg(null);
     setWorkDate(filterDate || getTodayIso());
     setShiftStartTime('07:00');
     setShiftEndTime('14:00');
@@ -147,7 +152,13 @@ export const DailyWorkforceSchedulingPanel: React.FC<DailyWorkforceSchedulingPan
   };
 
   const openEditForm = (item: DailyScheduleItem) => {
+    if (item.status !== 'DRAFT' && item.status !== 'PUBLISHED') {
+      setErrorMsg(`Cannot edit a schedule in '${item.status.replace('_', ' ')}' status.`);
+      return;
+    }
     setEditingScheduleId(item.id);
+    setEditingSchedule(item);
+    setFormErrorMsg(null);
     setWorkDate(item.work_date);
     setShiftStartTime(item.shift_start_time);
     setShiftEndTime(item.shift_end_time);
@@ -167,6 +178,9 @@ export const DailyWorkforceSchedulingPanel: React.FC<DailyWorkforceSchedulingPan
     setIsFormOpen(true);
     setErrorMsg(null);
     setSuccessMsg(null);
+    window.setTimeout(() => {
+      formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 0);
   };
 
   const toggleWorkerSelection = (wid: string) => {
@@ -176,7 +190,22 @@ export const DailyWorkforceSchedulingPanel: React.FC<DailyWorkforceSchedulingPan
   };
 
   const handleSave = async (publishImmediately: boolean) => {
+    if (isSubmitting) return;
+    if (!workDate || !shiftStartTime || !shiftEndTime) {
+      setFormErrorMsg('Work date, shift start time, and shift end time are required.');
+      return;
+    }
+    if (shiftStartTime === shiftEndTime) {
+      setFormErrorMsg('Shift start time and end time cannot be identical.');
+      return;
+    }
+    if (isRecurring && recurrenceEndDate && recurrenceEndDate < workDate) {
+      setFormErrorMsg('Recurrence end date cannot be before the shift work date.');
+      return;
+    }
+
     setIsSubmitting(true);
+    setFormErrorMsg(null);
     setErrorMsg(null);
     setSuccessMsg(null);
     try {
@@ -225,7 +254,9 @@ export const DailyWorkforceSchedulingPanel: React.FC<DailyWorkforceSchedulingPan
       resetForm();
       await loadData();
     } catch (err: any) {
-      setErrorMsg(err?.detail || err?.response?.data?.detail || err?.message || 'Unable to save schedule.');
+      const msg = err?.detail || err?.response?.data?.detail || err?.message || 'Unable to save schedule.';
+      setFormErrorMsg(msg);
+      setErrorMsg(msg);
     } finally {
       setIsSubmitting(false);
     }
@@ -473,6 +504,9 @@ export const DailyWorkforceSchedulingPanel: React.FC<DailyWorkforceSchedulingPan
       {/* Create / Edit Form */}
       {isFormOpen && (
         <div
+          ref={formRef}
+          role="region"
+          aria-label={editingScheduleId ? 'Edit Daily Work Schedule' : 'Create Daily Work Schedule'}
           style={{
             backgroundColor: '#FFFFFF',
             borderRadius: '16px',
@@ -483,11 +517,14 @@ export const DailyWorkforceSchedulingPanel: React.FC<DailyWorkforceSchedulingPan
         >
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
             <h3 style={{ margin: 0, fontSize: '1.1rem', fontWeight: 750, color: '#183B2A' }}>
-              {editingScheduleId ? 'Edit Daily Work Schedule' : 'Create Daily Work Schedule'}
+              {editingScheduleId
+                ? `Edit Shift (${editingSchedule?.status.replace('_', ' ') || 'DRAFT'})`
+                : 'Create Daily Work Schedule'}
             </h3>
             <button
               type="button"
               onClick={() => setIsFormOpen(false)}
+              disabled={isSubmitting}
               style={{
                 background: 'transparent',
                 border: 'none',
@@ -499,6 +536,22 @@ export const DailyWorkforceSchedulingPanel: React.FC<DailyWorkforceSchedulingPan
               Close
             </button>
           </div>
+
+          {editingSchedule?.status === 'PUBLISHED' && (
+            <div style={{ marginBottom: '1rem', padding: '0.65rem 0.85rem', borderRadius: '10px', backgroundColor: '#EFF6FF', border: '1px solid #BFDBFE', color: '#1E40AF', fontSize: '0.82rem' }}>
+              Editing a <strong>PUBLISHED</strong> shift keeps its published status and revalidates all assignments and scheduling conflicts. Linked attendance records are never modified.
+            </div>
+          )}
+          {editingSchedule && !editingSchedule.is_recurring && editingSchedule.parent_schedule_id && (
+            <div style={{ marginBottom: '1rem', padding: '0.65rem 0.85rem', borderRadius: '10px', backgroundColor: '#FFFBEB', border: '1px solid #FDE68A', color: '#92400E', fontSize: '0.82rem' }}>
+              Editing this generated daily occurrence only updates <strong>{editingSchedule.work_date}</strong>. Future recurring occurrences will not be changed.
+            </div>
+          )}
+          {formErrorMsg && (
+            <div style={{ marginBottom: '1rem' }}>
+              <Alert type="danger">{formErrorMsg}</Alert>
+            </div>
+          )}
 
           <div
             style={{
@@ -769,17 +822,33 @@ export const DailyWorkforceSchedulingPanel: React.FC<DailyWorkforceSchedulingPan
             />
           </div>
 
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem', marginTop: '1.25rem' }}>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem', marginTop: '1.25rem', flexWrap: 'wrap' }}>
             <Button variant="secondary" onClick={() => setIsFormOpen(false)} disabled={isSubmitting}>
               Cancel
             </Button>
-            <Button variant="secondary" onClick={() => handleSave(false)} disabled={isSubmitting}>
-              Save Draft
-            </Button>
-            <Button onClick={() => handleSave(true)} disabled={isSubmitting}>
-              <Send size={15} />
-              Save &amp; Publish
-            </Button>
+            {editingScheduleId ? (
+              <>
+                <Button onClick={() => handleSave(false)} disabled={isSubmitting}>
+                  {isSubmitting ? 'Saving...' : 'Save Changes'}
+                </Button>
+                {editingSchedule?.status === 'DRAFT' && (
+                  <Button onClick={() => handleSave(true)} disabled={isSubmitting}>
+                    <Send size={15} />
+                    Save &amp; Publish
+                  </Button>
+                )}
+              </>
+            ) : (
+              <>
+                <Button variant="secondary" onClick={() => handleSave(false)} disabled={isSubmitting}>
+                  {isSubmitting ? 'Saving...' : 'Save Draft'}
+                </Button>
+                <Button onClick={() => handleSave(true)} disabled={isSubmitting}>
+                  <Send size={15} />
+                  Save &amp; Publish
+                </Button>
+              </>
+            )}
           </div>
         </div>
       )}
@@ -889,7 +958,7 @@ export const DailyWorkforceSchedulingPanel: React.FC<DailyWorkforceSchedulingPan
                     {canEdit && (
                       <Button variant="secondary" onClick={() => openEditForm(sched)} disabled={isSubmitting}>
                         <Edit3 size={14} />
-                        Edit
+                        Edit Shift
                       </Button>
                     )}
                     {sched.status === 'DRAFT' && (
