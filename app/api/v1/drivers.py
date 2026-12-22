@@ -19,13 +19,16 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.core.rate_limit import RateLimiter
 from app.core.security import hash_password
-from app.models.enums import UserRole, UserStatus, VehicleStatus
+from app.models.enums import DailyScheduleStatus, UserRole, UserStatus, VehicleStatus
 from app.models.user import User, utc_now
 from app.models.ward import Ward, UserWardAssignment
 from app.models.vehicle import Vehicle, VehiclePosition
 from app.models.attendance import AttendanceRecord
 from app.models.route import CollectionRoute
+from app.models.schedule import DailyWorkSchedule
 from app.services.attendance_service import get_kolkata_workday_date
+from app.services.daily_schedule_service import get_shift_interval_datetimes
+from app.services.schedule_service import get_kolkata_now
 from app.schemas.driver import (
     DriverCreateRequest,
     DriverUpdateRequest,
@@ -671,6 +674,47 @@ async def start_driver_duty(
             status_code=status.HTTP_409_CONFLICT,
             detail="Today's attendance is already checked out. Another duty shift cannot be started on the same workday.",
         )
+
+    # 3b. Validate linked DailyWorkSchedule when present.
+    # Compatibility policy: legacy attendance records with daily_schedule_id=None
+    # remain permitted here so existing unlinked attendance records/tests are not broken.
+    # Tomorrow's or future schedules are never consulted as a fallback.
+    if today_att.daily_schedule_id is not None:
+        sched_res = await db.execute(
+            select(DailyWorkSchedule).where(DailyWorkSchedule.id == today_att.daily_schedule_id)
+        )
+        linked_sched = sched_res.scalars().first()
+        if linked_sched is None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="The daily shift linked to today's attendance could not be verified. Please contact your ward supervisor.",
+            )
+        if linked_sched.work_date > today:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="A future scheduled shift cannot authorize today's duty start.",
+            )
+        if linked_sched.status == DailyScheduleStatus.CANCELLED.value:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Today's shift has been cancelled. Duty cannot be started. Please contact your ward supervisor.",
+            )
+        if linked_sched.status == DailyScheduleStatus.COMPLETED.value:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Today's shift has ended. Duty cannot be started. Please contact your ward supervisor.",
+            )
+        now_ist = get_kolkata_now()
+        _, end_dt = get_shift_interval_datetimes(
+            linked_sched.work_date,
+            linked_sched.shift_start_time,
+            linked_sched.shift_end_time,
+        )
+        if now_ist >= end_dt:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Today's shift has ended. Duty cannot be started. Please contact your ward supervisor.",
+            )
 
     # 4. Set vehicle to ON_DUTY
     vehicle.status = VehicleStatus.ON_DUTY.value

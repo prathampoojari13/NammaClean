@@ -198,6 +198,9 @@ class AttendanceDailyItemResponse(BaseModel):
     reviewed_by: Optional[uuid.UUID] = Field(default=None, description="Reviewer UUID if reviewed.")
     reviewed_at: Optional[datetime] = Field(default=None, description="UTC review timestamp.")
     review_notes: Optional[str] = Field(default=None, description="Supervisory review notes.")
+    daily_schedule_id: Optional[uuid.UUID] = Field(default=None, description="Linked daily work schedule UUID if applicable.")
+    daily_schedule_status: Optional[str] = Field(default=None, description="Current status of the linked daily work schedule if applicable.")
+    daily_schedule_ends_at: Optional[datetime] = Field(default=None, description="Scheduled end timestamp (Asia/Kolkata aware) of the linked shift if applicable.")
     created_at: datetime = Field(..., description="Record creation timestamp.")
     updated_at: datetime = Field(..., description="Record last update timestamp.")
 

@@ -351,3 +351,176 @@ def test_8_summary_respects_idle_vehicle_even_with_active_checked_in_attendance(
     )
     assert summary_active.duty_status == "ON_DUTY"
     assert summary_active.duty_start_time == active_att.check_in_at
+
+
+def _make_daily_schedule(
+    driver: User,
+    *,
+    work_date_val=None,
+    shift_start_time: str = "07:00",
+    shift_end_time: str = "14:00",
+    status_val: str = "PUBLISHED",
+):
+    from app.models.schedule import DailyWorkSchedule
+    from app.services.schedule_service import get_kolkata_today
+
+    return DailyWorkSchedule(
+        id=uuid.uuid4(),
+        ward_id=driver.ward_id or uuid.uuid4(),
+        work_date=work_date_val or get_kolkata_today(),
+        shift_start_time=shift_start_time,
+        shift_end_time=shift_end_time,
+        is_overnight=shift_end_time < shift_start_time,
+        driver_id=driver.id,
+        status=status_val,
+    )
+
+
+def test_9_start_duty_rejects_completed_linked_schedule():
+    from app.models.enums import DailyScheduleStatus
+
+    driver = _make_driver()
+    vehicle = _make_vehicle(driver, VehicleStatus.IDLE.value)
+    sched = _make_daily_schedule(driver, status_val=DailyScheduleStatus.COMPLETED.value)
+    active_att = _make_attendance(driver, check_in_at=datetime.now(timezone.utc) - timedelta(hours=1), check_out_at=None)
+    active_att.daily_schedule_id = sched.id
+
+    fake_db = MagicMock()
+    fake_db.execute = AsyncMock(
+        side_effect=[_scalar_result(vehicle), _scalar_result(active_att), _scalar_result(sched)]
+    )
+    fake_db.commit = AsyncMock()
+
+    with pytest.raises(HTTPException) as exc_info:
+        asyncio.run(start_driver_duty(payload=DriverDutyStartRequest(), current_user=driver, db=fake_db))
+
+    assert exc_info.value.status_code == 409
+    assert "ended" in exc_info.value.detail.lower()
+    assert vehicle.status == VehicleStatus.IDLE.value
+    fake_db.commit.assert_not_awaited()
+
+
+def test_10_start_duty_rejects_cancelled_linked_schedule():
+    from app.models.enums import DailyScheduleStatus
+
+    driver = _make_driver()
+    vehicle = _make_vehicle(driver, VehicleStatus.IDLE.value)
+    sched = _make_daily_schedule(driver, status_val=DailyScheduleStatus.CANCELLED.value)
+    active_att = _make_attendance(driver, check_in_at=datetime.now(timezone.utc) - timedelta(minutes=30), check_out_at=None)
+    active_att.daily_schedule_id = sched.id
+
+    fake_db = MagicMock()
+    fake_db.execute = AsyncMock(
+        side_effect=[_scalar_result(vehicle), _scalar_result(active_att), _scalar_result(sched)]
+    )
+    fake_db.commit = AsyncMock()
+
+    with pytest.raises(HTTPException) as exc_info:
+        asyncio.run(start_driver_duty(payload=DriverDutyStartRequest(), current_user=driver, db=fake_db))
+
+    assert exc_info.value.status_code == 409
+    assert "cancelled" in exc_info.value.detail.lower()
+    assert vehicle.status == VehicleStatus.IDLE.value
+    fake_db.commit.assert_not_awaited()
+
+
+def test_11_start_duty_rejects_expired_unreconciled_schedule():
+    from app.models.enums import DailyScheduleStatus
+    from app.services.schedule_service import KOLKATA_TZ, get_kolkata_today
+
+    driver = _make_driver()
+    vehicle = _make_vehicle(driver, VehicleStatus.IDLE.value)
+    today = get_kolkata_today()
+    sched = _make_daily_schedule(
+        driver,
+        work_date_val=today,
+        shift_start_time="07:00",
+        shift_end_time="14:00",
+        status_val=DailyScheduleStatus.IN_PROGRESS.value,
+    )
+    active_att = _make_attendance(driver, check_in_at=datetime.now(timezone.utc) - timedelta(hours=4), check_out_at=None)
+    active_att.daily_schedule_id = sched.id
+
+    fake_db = MagicMock()
+    fake_db.execute = AsyncMock(
+        side_effect=[_scalar_result(vehicle), _scalar_result(active_att), _scalar_result(sched)]
+    )
+    fake_db.commit = AsyncMock()
+
+    after_shift_end = datetime(today.year, today.month, today.day, 18, 48, tzinfo=KOLKATA_TZ)
+    with patch("app.api.v1.drivers.get_kolkata_now", return_value=after_shift_end):
+        with pytest.raises(HTTPException) as exc_info:
+            asyncio.run(start_driver_duty(payload=DriverDutyStartRequest(), current_user=driver, db=fake_db))
+
+    assert exc_info.value.status_code == 409
+    assert "ended" in exc_info.value.detail.lower()
+    assert vehicle.status == VehicleStatus.IDLE.value
+    fake_db.commit.assert_not_awaited()
+
+
+def test_12_start_duty_allows_valid_active_linked_schedule():
+    from app.models.enums import DailyScheduleStatus
+    from app.services.schedule_service import KOLKATA_TZ, get_kolkata_today
+
+    driver = _make_driver()
+    vehicle = _make_vehicle(driver, VehicleStatus.IDLE.value)
+    today = get_kolkata_today()
+    sched = _make_daily_schedule(
+        driver,
+        work_date_val=today,
+        shift_start_time="07:00",
+        shift_end_time="14:00",
+        status_val=DailyScheduleStatus.IN_PROGRESS.value,
+    )
+    active_att = _make_attendance(driver, check_in_at=datetime.now(timezone.utc) - timedelta(minutes=10), check_out_at=None)
+    active_att.daily_schedule_id = sched.id
+
+    fake_db = MagicMock()
+    fake_db.execute = AsyncMock(
+        side_effect=[_scalar_result(vehicle), _scalar_result(active_att), _scalar_result(sched)]
+    )
+    fake_db.commit = AsyncMock()
+    fake_db.refresh = AsyncMock()
+
+    during_shift = datetime(today.year, today.month, today.day, 9, 0, tzinfo=KOLKATA_TZ)
+    mock_summary = MagicMock()
+    mock_summary.duty_status = "ON_DUTY"
+    with patch("app.api.v1.drivers.get_kolkata_now", return_value=during_shift), \
+         patch("app.api.v1.drivers.get_driver_me", new=AsyncMock(return_value=mock_summary)):
+        resp = asyncio.run(start_driver_duty(payload=DriverDutyStartRequest(), current_user=driver, db=fake_db))
+
+    assert vehicle.status == VehicleStatus.ON_DUTY.value
+    assert resp.duty_status == "ON_DUTY"
+    fake_db.commit.assert_awaited_once()
+
+
+def test_13_tomorrow_published_schedule_cannot_authorize_today_duty_start():
+    from app.models.enums import DailyScheduleStatus
+    from app.services.schedule_service import get_kolkata_today
+
+    driver = _make_driver()
+    vehicle = _make_vehicle(driver, VehicleStatus.IDLE.value)
+    tomorrow = get_kolkata_today() + timedelta(days=1)
+    tomorrow_sched = _make_daily_schedule(
+        driver,
+        work_date_val=tomorrow,
+        shift_start_time="08:00",
+        shift_end_time="14:00",
+        status_val=DailyScheduleStatus.PUBLISHED.value,
+    )
+    active_att = _make_attendance(driver, check_in_at=datetime.now(timezone.utc) - timedelta(minutes=5), check_out_at=None)
+    active_att.daily_schedule_id = tomorrow_sched.id
+
+    fake_db = MagicMock()
+    fake_db.execute = AsyncMock(
+        side_effect=[_scalar_result(vehicle), _scalar_result(active_att), _scalar_result(tomorrow_sched)]
+    )
+    fake_db.commit = AsyncMock()
+
+    with pytest.raises(HTTPException) as exc_info:
+        asyncio.run(start_driver_duty(payload=DriverDutyStartRequest(), current_user=driver, db=fake_db))
+
+    assert exc_info.value.status_code == 409
+    assert "future" in exc_info.value.detail.lower()
+    assert vehicle.status == VehicleStatus.IDLE.value
+    fake_db.commit.assert_not_awaited()

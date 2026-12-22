@@ -298,3 +298,17 @@ test('11. DriverDashboard gates Shift Started timestamp strictly on isOnDuty', (
   assert.match(driverDashSrc, /Last Shift Completed:/);
   assert.doesNotMatch(driverDashSrc, /\{\s*driverContext\?\.duty_start_time\s*&&/);
 });
+
+// Contract 12: START DUTY SHIFT is disabled and explains when linked shift is completed, cancelled, or expired
+test('12. DriverDashboard blocks START DUTY SHIFT for completed, cancelled, or expired linked shifts', () => {
+  const driverDashSrc = fs.readFileSync(
+    path.resolve('src/pages/dashboards/DriverDashboard.tsx'),
+    'utf8'
+  );
+  assert.match(driverDashSrc, /daily_schedule_status === 'COMPLETED'/);
+  assert.match(driverDashSrc, /daily_schedule_status === 'CANCELLED'/);
+  assert.match(driverDashSrc, /daily_schedule_ends_at/);
+  assert.match(driverDashSrc, /isLinkedShiftBlocked/);
+  assert.match(driverDashSrc, /Today's shift has ended\./);
+  assert.match(driverDashSrc, /Today's shift has been cancelled\./);
+});

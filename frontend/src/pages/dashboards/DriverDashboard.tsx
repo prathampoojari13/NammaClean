@@ -815,6 +815,15 @@ export const DriverDashboard: React.FC = () => {
   const vehicle = driverContext?.assigned_vehicle;
   const ward = driverContext?.assigned_ward;
   const route = driverContext?.assigned_route;
+  const isLinkedShiftCancelled = todayAttendance?.daily_schedule_status === 'CANCELLED';
+  const isLinkedShiftEnded = Boolean(
+    todayAttendance &&
+      (todayAttendance.daily_schedule_status === 'COMPLETED' ||
+        (todayAttendance.daily_schedule_ends_at &&
+          !Number.isNaN(Date.parse(todayAttendance.daily_schedule_ends_at)) &&
+          Date.now() >= Date.parse(todayAttendance.daily_schedule_ends_at)))
+  );
+  const isLinkedShiftBlocked = isLinkedShiftCancelled || isLinkedShiftEnded;
 
   if (isLoading) {
     return (
@@ -1119,7 +1128,7 @@ export const DriverDashboard: React.FC = () => {
                                 minute: '2-digit',
                               })}
                             </strong>{' '}
-                            — Duty not started yet
+                            — {isLinkedShiftCancelled ? 'Shift cancelled' : isLinkedShiftEnded ? 'Shift ended' : 'Duty not started yet'}
                           </span>
                         </div>
                       )}
@@ -1196,17 +1205,24 @@ export const DriverDashboard: React.FC = () => {
                             isSubmittingDuty ||
                             !vehicle ||
                             !todayAttendance?.check_in_at ||
-                            Boolean(todayAttendance?.check_out_at)
+                            Boolean(todayAttendance?.check_out_at) ||
+                            isLinkedShiftBlocked
                           }
                           style={{
                             width: '100%',
                             padding: '1rem',
                             backgroundColor:
-                              !vehicle || !todayAttendance?.check_in_at || Boolean(todayAttendance?.check_out_at)
+                              !vehicle ||
+                              !todayAttendance?.check_in_at ||
+                              Boolean(todayAttendance?.check_out_at) ||
+                              isLinkedShiftBlocked
                                 ? '#94A3B8'
                                 : '#1B4D3E',
                             borderColor:
-                              !vehicle || !todayAttendance?.check_in_at || Boolean(todayAttendance?.check_out_at)
+                              !vehicle ||
+                              !todayAttendance?.check_in_at ||
+                              Boolean(todayAttendance?.check_out_at) ||
+                              isLinkedShiftBlocked
                                 ? '#94A3B8'
                                 : '#1B4D3E',
                             color: '#FFFFFF',
@@ -1254,6 +1270,11 @@ export const DriverDashboard: React.FC = () => {
                       {vehicle && !isOnDuty && Boolean(todayAttendance?.check_out_at) && (
                         <div style={{ marginTop: '0.75rem', fontSize: '0.8rem', color: '#64748B', textAlign: 'center' }}>
                           * Today&apos;s attendance is already checked out. Another duty shift cannot start today.
+                        </div>
+                      )}
+                      {vehicle && !isOnDuty && Boolean(todayAttendance?.check_in_at) && !todayAttendance?.check_out_at && isLinkedShiftBlocked && (
+                        <div style={{ marginTop: '0.75rem', fontSize: '0.8rem', color: '#64748B', textAlign: 'center' }}>
+                          * {isLinkedShiftCancelled ? "Today's shift has been cancelled." : "Today's shift has ended."} Please contact your ward supervisor.
                         </div>
                       )}
                     </div>

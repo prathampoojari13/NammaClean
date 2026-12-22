@@ -67,6 +67,9 @@ export interface AttendanceDailyItem {
   reviewed_by: string | null;
   reviewed_at: string | null;
   review_notes: string | null;
+  daily_schedule_id?: string | null;
+  daily_schedule_status?: string | null;
+  daily_schedule_ends_at?: string | null;
   created_at: string;
   updated_at: string;
 }
