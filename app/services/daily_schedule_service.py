@@ -23,6 +23,8 @@ from app.models.ward import UserWardAssignment, Ward
 from app.schemas.daily_schedule import (
     DailyScheduleAvailabilityResponse,
     DailyScheduleCreateRequest,
+    DailyScheduleRecurringUpdateRequest,
+    DailyScheduleRecurringUpdateResponse,
     DailyScheduleResponse,
     DailyScheduleUpdateRequest,
     DailyScheduleWorkerSummary,
@@ -1494,3 +1496,200 @@ def resolve_unambiguous_schedule_for_attendance(
             return mp_matches[0]
 
     return None
+
+
+async def update_recurring_daily_schedule(
+    db: AsyncSession,
+    schedule: DailyWorkSchedule,
+    payload: DailyScheduleRecurringUpdateRequest,
+) -> DailyScheduleRecurringUpdateResponse:
+    """
+    Safely updates a recurring schedule template and optionally propagates
+    changes to strictly future DRAFT/PUBLISHED child occurrences that have no
+    linked attendance records and no scheduling conflicts.
+
+    Never rewrites completed historical attendance records, IN_PROGRESS shifts,
+    COMPLETED child occurrences, or CANCELLED occurrences.
+    """
+    if not schedule.is_recurring:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Only a recurring schedule template can be updated with this endpoint.",
+        )
+    if schedule.status == DailyScheduleStatus.CANCELLED.value:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Cannot edit a CANCELLED recurring schedule template.",
+        )
+
+    fields_set = payload.model_fields_set
+    shift_start = (
+        payload.shift_start_time
+        if "shift_start_time" in fields_set and payload.shift_start_time is not None
+        else schedule.shift_start_time
+    )
+    shift_end = (
+        payload.shift_end_time
+        if "shift_end_time" in fields_set and payload.shift_end_time is not None
+        else schedule.shift_end_time
+    )
+    driver_id = payload.driver_id if "driver_id" in fields_set else schedule.driver_id
+    vehicle_id = payload.vehicle_id if "vehicle_id" in fields_set else schedule.vehicle_id
+    route_id = payload.route_id if "route_id" in fields_set else schedule.route_id
+    muster_point_id = (
+        payload.muster_point_id if "muster_point_id" in fields_set else schedule.muster_point_id
+    )
+    notes = (
+        (payload.notes.strip() if payload.notes else None)
+        if "notes" in fields_set
+        else schedule.notes
+    )
+    is_recurring = (
+        bool(payload.is_recurring)
+        if "is_recurring" in fields_set and payload.is_recurring is not None
+        else bool(schedule.is_recurring)
+    )
+    raw_rec_end = (
+        payload.recurrence_end_date
+        if "recurrence_end_date" in fields_set
+        else schedule.recurrence_end_date
+    )
+    raw_rec_days = (
+        payload.recurrence_days_of_week
+        if "recurrence_days_of_week" in fields_set
+        else schedule.recurrence_days_of_week
+    )
+    rec_end, rec_days = validate_recurrence(
+        is_recurring, schedule.work_date, raw_rec_end, raw_rec_days
+    )
+    _, _, is_overnight = validate_shift_times(shift_start, shift_end)
+
+    if "worker_ids" in fields_set and payload.worker_ids is not None:
+        worker_ids = _dedupe_uuids(payload.worker_ids)
+    else:
+        worker_ids = [wa.worker_id for wa in schedule.worker_assignments]
+
+    await _validate_schedule_resources(
+        db=db,
+        ward_id=schedule.ward_id,
+        driver_id=driver_id,
+        vehicle_id=vehicle_id,
+        route_id=route_id,
+        muster_point_id=muster_point_id,
+        worker_ids=worker_ids,
+    )
+
+    # Only check template-date conflict when template itself is still DRAFT/PUBLISHED
+    if schedule.status in EDITABLE_STATUSES:
+        await _check_schedule_conflicts_locked(
+            db=db,
+            work_date=schedule.work_date,
+            shift_start_time=shift_start,
+            shift_end_time=shift_end,
+            driver_id=driver_id,
+            vehicle_id=vehicle_id,
+            worker_ids=worker_ids,
+            exclude_schedule_id=schedule.id,
+        )
+
+    # Update template fields (preserves template status, work_date, completed_at, and attendance)
+    schedule.shift_start_time = shift_start
+    schedule.shift_end_time = shift_end
+    schedule.is_overnight = is_overnight
+    schedule.is_recurring = is_recurring
+    schedule.recurrence_end_date = rec_end
+    schedule.recurrence_days_of_week = rec_days
+    schedule.driver_id = driver_id
+    schedule.vehicle_id = vehicle_id
+    schedule.route_id = route_id
+    schedule.muster_point_id = muster_point_id
+    schedule.notes = notes
+
+    if "worker_ids" in fields_set and payload.worker_ids is not None:
+        existing_map = {wa.worker_id: wa for wa in schedule.worker_assignments}
+        desired_set = set(worker_ids)
+        for wid, wa in list(existing_map.items()):
+            if wid not in desired_set:
+                await db.delete(wa)
+        for wid in worker_ids:
+            if wid not in existing_map:
+                db.add(DailyScheduleWorker(daily_schedule_id=schedule.id, worker_id=wid))
+
+    updated_future_count = 0
+    skipped_future_count = 0
+    skipped_conflicts: List[date] = []
+
+    if payload.apply_to_future:
+        today_ist = get_kolkata_today()
+        child_res = await db.execute(
+            select(DailyWorkSchedule)
+            .options(selectinload(DailyWorkSchedule.worker_assignments))
+            .where(
+                DailyWorkSchedule.parent_schedule_id == schedule.id,
+                DailyWorkSchedule.work_date > today_ist,
+            )
+            .order_by(DailyWorkSchedule.work_date.asc())
+        )
+        children = list(child_res.scalars().unique().all())
+        child_ids = [c.id for c in children]
+        att_linked_ids = set()
+        if child_ids:
+            att_res = await db.execute(
+                select(AttendanceRecord.daily_schedule_id)
+                .where(AttendanceRecord.daily_schedule_id.in_(child_ids))
+                .distinct()
+            )
+            att_linked_ids = set(att_res.scalars().all())
+
+        for child in children:
+            if child.status not in EDITABLE_STATUSES or child.id in att_linked_ids:
+                skipped_future_count += 1
+                continue
+            try:
+                await _check_schedule_conflicts_locked(
+                    db=db,
+                    work_date=child.work_date,
+                    shift_start_time=shift_start,
+                    shift_end_time=shift_end,
+                    driver_id=driver_id,
+                    vehicle_id=vehicle_id,
+                    worker_ids=worker_ids,
+                    exclude_schedule_id=child.id,
+                )
+            except HTTPException:
+                skipped_future_count += 1
+                skipped_conflicts.append(child.work_date)
+                continue
+
+            child.shift_start_time = shift_start
+            child.shift_end_time = shift_end
+            child.is_overnight = is_overnight
+            child.driver_id = driver_id
+            child.vehicle_id = vehicle_id
+            child.route_id = route_id
+            child.muster_point_id = muster_point_id
+            child.notes = notes
+
+            if "worker_ids" in fields_set and payload.worker_ids is not None:
+                c_existing = {wa.worker_id: wa for wa in child.worker_assignments}
+                desired_set = set(worker_ids)
+                for wid, wa in list(c_existing.items()):
+                    if wid not in desired_set:
+                        await db.delete(wa)
+                for wid in worker_ids:
+                    if wid not in c_existing:
+                        db.add(DailyScheduleWorker(daily_schedule_id=child.id, worker_id=wid))
+
+            updated_future_count += 1
+
+    sched_id = schedule.id
+    await db.commit()
+    db.expire_all()
+    loaded = await _get_schedule_or_404(db, sched_id)
+    serialized = (await serialize_daily_schedules(db, [loaded]))[0]
+    return DailyScheduleRecurringUpdateResponse(
+        schedule=serialized,
+        updated_future_count=updated_future_count,
+        skipped_future_count=skipped_future_count,
+        skipped_conflicts=skipped_conflicts,
+    )

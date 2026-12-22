@@ -154,3 +154,27 @@ class DailyScheduleAvailabilityResponse(BaseModel):
     vehicles: List[VehicleAvailabilityItem]
     routes: List[RouteOptionItem]
     muster_points: List[MusterPointOptionItem]
+
+
+class DailyScheduleRecurringUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    shift_start_time: Optional[str] = Field(default=None, max_length=10)
+    shift_end_time: Optional[str] = Field(default=None, max_length=10)
+    driver_id: Optional[uuid.UUID] = None
+    vehicle_id: Optional[uuid.UUID] = None
+    route_id: Optional[uuid.UUID] = None
+    muster_point_id: Optional[uuid.UUID] = None
+    worker_ids: Optional[List[uuid.UUID]] = None
+    notes: Optional[str] = Field(default=None, max_length=500)
+    is_recurring: Optional[bool] = None
+    recurrence_end_date: Optional[date] = None
+    recurrence_days_of_week: Optional[List[int]] = None
+    apply_to_future: bool = True
+
+
+class DailyScheduleRecurringUpdateResponse(BaseModel):
+    schedule: DailyScheduleResponse
+    updated_future_count: int = 0
+    skipped_future_count: int = 0
+    skipped_conflicts: List[date] = Field(default_factory=list)

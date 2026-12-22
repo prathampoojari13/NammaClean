@@ -22,6 +22,8 @@ from app.schemas.daily_schedule import (
     DailyScheduleCreateRequest,
     DailyScheduleDeleteResponse,
     DailyScheduleListResponse,
+    DailyScheduleRecurringUpdateRequest,
+    DailyScheduleRecurringUpdateResponse,
     DailyScheduleResponse,
     DailyScheduleStopRecurrenceRequest,
     DailyScheduleUpdateRequest,
@@ -41,6 +43,7 @@ from app.services.daily_schedule_service import (
     stop_daily_schedule_recurrence,
     transition_daily_schedule_status,
     update_daily_schedule,
+    update_recurring_daily_schedule,
 )
 from app.services.schedule_service import get_kolkata_today
 
@@ -176,6 +179,24 @@ async def patch_schedule(
     sched = await _get_schedule_or_404(db, schedule_id, for_update=True)
     await verify_ward_access(current_user, sched.ward_id, db)
     return await update_daily_schedule(db=db, schedule=sched, payload=payload)
+
+
+@router.patch("/{schedule_id}/recurring", response_model=DailyScheduleRecurringUpdateResponse)
+async def patch_recurring_schedule(
+    schedule_id: uuid.UUID,
+    payload: DailyScheduleRecurringUpdateRequest,
+    current_user: User = Depends(
+        require_roles(UserRole.WARD_SUPERVISOR, UserRole.MUNICIPAL_ADMIN)
+    ),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Updates a recurring schedule template and safely propagates changes to
+    strictly future DRAFT/PUBLISHED child occurrences with no attendance links.
+    """
+    sched = await _get_schedule_or_404(db, schedule_id, for_update=True)
+    await verify_ward_access(current_user, sched.ward_id, db)
+    return await update_recurring_daily_schedule(db=db, schedule=sched, payload=payload)
 
 
 @router.post("/{schedule_id}/workers", response_model=DailyScheduleResponse)

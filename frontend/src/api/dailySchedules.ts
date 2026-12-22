@@ -217,6 +217,42 @@ export async function deleteDailySchedule(
   return apiClient.delete<{ deleted: boolean; id: string }>(`/daily-schedules/${scheduleId}`);
 }
 
+export interface DailyScheduleRecurringUpdatePayload {
+  shift_start_time?: string;
+  shift_end_time?: string;
+  driver_id?: string | null;
+  vehicle_id?: string | null;
+  route_id?: string | null;
+  muster_point_id?: string | null;
+  worker_ids?: string[];
+  notes?: string | null;
+  is_recurring?: boolean;
+  recurrence_end_date?: string | null;
+  recurrence_days_of_week?: number[] | null;
+  apply_to_future?: boolean;
+}
+
+export interface DailyScheduleRecurringUpdateResponse {
+  schedule: DailyScheduleItem;
+  updated_future_count: number;
+  skipped_future_count: number;
+  skipped_conflicts: string[];
+}
+
+export async function fetchDailySchedule(scheduleId: string): Promise<DailyScheduleItem> {
+  return apiClient.get<DailyScheduleItem>(`/daily-schedules/${scheduleId}`);
+}
+
+export async function updateRecurringDailySchedule(
+  scheduleId: string,
+  payload: DailyScheduleRecurringUpdatePayload
+): Promise<DailyScheduleRecurringUpdateResponse> {
+  return apiClient.patch<DailyScheduleRecurringUpdateResponse>(
+    `/daily-schedules/${scheduleId}/recurring`,
+    payload
+  );
+}
+
 export async function stopDailyScheduleRecurrence(
   scheduleId: string,
   effectiveDate?: string

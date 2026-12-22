@@ -1201,6 +1201,152 @@ class TestAttendanceOtpEmailLifecycle(unittest.TestCase):
         self.assertNotIn("CANCELLED", sql_text)
         self.assertNotIn("DRAFT", sql_text)
 
+    def test_update_recurring_daily_schedule_guards_and_propagation(self):
+        """Unit tests for update_recurring_daily_schedule safety, history preservation, and conflicts."""
+        from datetime import date
+        from app.models.enums import DailyScheduleStatus
+        from app.models.schedule import DailyWorkSchedule
+        from app.schemas.daily_schedule import DailyScheduleRecurringUpdateRequest
+        from app.services.daily_schedule_service import update_recurring_daily_schedule
+
+        db = MagicMock()
+        db.commit = AsyncMock()
+        db.expire_all = MagicMock()
+
+        # 1. Non-recurring schedule rejected with 409
+        non_rec = DailyWorkSchedule(
+            id=uuid.uuid4(),
+            ward_id=uuid.uuid4(),
+            work_date=date(2026, 12, 23),
+            shift_start_time="07:00",
+            shift_end_time="14:00",
+            is_overnight=False,
+            is_recurring=False,
+            status=DailyScheduleStatus.PUBLISHED.value,
+        )
+        with self.assertRaises(HTTPException) as ctx1:
+            asyncio.run(update_recurring_daily_schedule(db, non_rec, DailyScheduleRecurringUpdateRequest()))
+        self.assertEqual(ctx1.exception.status_code, 409)
+
+        # 2. CANCELLED recurring template rejected with 409
+        cancelled_rec = DailyWorkSchedule(
+            id=uuid.uuid4(),
+            ward_id=uuid.uuid4(),
+            work_date=date(2026, 12, 22),
+            shift_start_time="07:00",
+            shift_end_time="14:00",
+            is_overnight=False,
+            is_recurring=True,
+            status=DailyScheduleStatus.CANCELLED.value,
+        )
+        with self.assertRaises(HTTPException) as ctx2:
+            asyncio.run(update_recurring_daily_schedule(db, cancelled_rec, DailyScheduleRecurringUpdateRequest()))
+        self.assertEqual(ctx2.exception.status_code, 409)
+
+        # 3. COMPLETED recurring template preserves COMPLETED status, updates future safe child, skips COMPLETED/conflicting
+        tmpl = DailyWorkSchedule(
+            id=uuid.uuid4(),
+            ward_id=uuid.uuid4(),
+            work_date=date(2026, 12, 22),
+            shift_start_time="07:00",
+            shift_end_time="14:00",
+            is_overnight=False,
+            is_recurring=True,
+            status=DailyScheduleStatus.COMPLETED.value,
+            notes="Original",
+            worker_assignments=[],
+        )
+        safe_child = DailyWorkSchedule(
+            id=uuid.uuid4(),
+            ward_id=tmpl.ward_id,
+            work_date=date(2026, 12, 24),
+            shift_start_time="07:00",
+            shift_end_time="14:00",
+            is_overnight=False,
+            parent_schedule_id=tmpl.id,
+            status=DailyScheduleStatus.PUBLISHED.value,
+            worker_assignments=[],
+        )
+        conflict_child = DailyWorkSchedule(
+            id=uuid.uuid4(),
+            ward_id=tmpl.ward_id,
+            work_date=date(2026, 12, 25),
+            shift_start_time="07:00",
+            shift_end_time="14:00",
+            is_overnight=False,
+            parent_schedule_id=tmpl.id,
+            status=DailyScheduleStatus.PUBLISHED.value,
+            worker_assignments=[],
+        )
+        done_child = DailyWorkSchedule(
+            id=uuid.uuid4(),
+            ward_id=tmpl.ward_id,
+            work_date=date(2026, 12, 26),
+            shift_start_time="07:00",
+            shift_end_time="14:00",
+            is_overnight=False,
+            parent_schedule_id=tmpl.id,
+            status=DailyScheduleStatus.COMPLETED.value,
+            worker_assignments=[],
+        )
+
+        child_res = MagicMock()
+        child_res.scalars.return_value.unique.return_value.all.return_value = [
+            safe_child, conflict_child, done_child
+        ]
+        att_res = MagicMock()
+        att_res.scalars.return_value.all.return_value = []
+        db_ok = MagicMock()
+        db_ok.execute = AsyncMock(side_effect=[child_res, att_res])
+        db_ok.commit = AsyncMock()
+        db_ok.expire_all = MagicMock()
+
+        async def fake_conflict(*args, **kwargs):
+            if kwargs.get("work_date") == date(2026, 12, 25):
+                raise HTTPException(status_code=409, detail="Driver conflict")
+
+        from datetime import datetime, timezone
+        from app.schemas.daily_schedule import DailyScheduleResponse
+        now_utc = datetime.now(timezone.utc)
+        fake_serialized = DailyScheduleResponse(
+            id=tmpl.id,
+            ward_id=tmpl.ward_id,
+            work_date=tmpl.work_date,
+            shift_start_time="08:00",
+            shift_end_time="15:00",
+            is_overnight=False,
+            is_recurring=True,
+            status=DailyScheduleStatus.COMPLETED.value,
+            created_at=now_utc,
+            updated_at=now_utc,
+        )
+        with patch("app.services.daily_schedule_service._validate_schedule_resources", AsyncMock()), \
+             patch("app.services.daily_schedule_service._check_schedule_conflicts_locked", side_effect=fake_conflict), \
+             patch("app.services.daily_schedule_service.get_kolkata_today", return_value=date(2026, 12, 22)), \
+             patch("app.services.daily_schedule_service._get_schedule_or_404", AsyncMock(return_value=tmpl)), \
+             patch("app.services.daily_schedule_service.serialize_daily_schedules", AsyncMock(return_value=[fake_serialized])):
+            out = asyncio.run(
+                update_recurring_daily_schedule(
+                    db_ok,
+                    tmpl,
+                    DailyScheduleRecurringUpdateRequest(
+                        shift_start_time="08:00",
+                        shift_end_time="15:00",
+                        notes="Updated",
+                        apply_to_future=True,
+                    ),
+                )
+            )
+
+        self.assertEqual(tmpl.status, DailyScheduleStatus.COMPLETED.value)
+        self.assertEqual(tmpl.shift_start_time, "08:00")
+        self.assertEqual(safe_child.shift_start_time, "08:00")
+        self.assertEqual(conflict_child.shift_start_time, "07:00")
+        self.assertEqual(done_child.shift_start_time, "07:00")
+        self.assertEqual(out.updated_future_count, 1)
+        self.assertEqual(out.skipped_future_count, 2)
+        self.assertEqual(out.skipped_conflicts, [date(2026, 12, 25)])
+
 
 if __name__ == "__main__":
     unittest.main()
