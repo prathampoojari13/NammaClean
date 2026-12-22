@@ -22,6 +22,7 @@ import { CitizenSidebar } from '../../components/layout/CitizenSidebar';
 import { CitizenHeader } from '../../components/layout/CitizenHeader';
 import { CitizenBanner } from '../../components/dashboard/CitizenBanner';
 import { MyDailyScheduleCard } from '../../components/dashboard/MyDailyScheduleCard';
+import { EditProfileModal } from '../../components/dashboard/EditProfileModal';
 import { Button } from '../../components/ui/Button';
 import { Alert } from '../../components/ui/Alert';
 import { Spinner } from '../../components/ui/Spinner';
@@ -76,6 +77,7 @@ interface RecentLog {
 export const DriverDashboard: React.FC = () => {
   const [activeTab, setActiveTab] = useState<DriverTab>('dashboard');
   const [currentUser, setCurrentUser] = useState<UserType | null>(null);
+  const [isEditProfileOpen, setIsEditProfileOpen] = useState(false);
   const [driverContext, setDriverContext] = useState<DriverMeResponse | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -1019,6 +1021,28 @@ export const DriverDashboard: React.FC = () => {
               subtitle="Municipal Solid Waste Collection Fleet & Live GPS Telemetry Portal"
               roleBadge="Driver Operations"
               showBirds={true}
+              onEditProfile={() => setIsEditProfileOpen(true)}
+            />
+            <EditProfileModal
+              isOpen={isEditProfileOpen}
+              user={currentUser}
+              onClose={() => setIsEditProfileOpen(false)}
+              onSaved={(updated) => {
+                setCurrentUser(updated);
+                setDriverContext((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        driver: {
+                          ...prev.driver,
+                          full_name: updated.full_name ?? prev.driver.full_name,
+                          phone_number: updated.phone_number ?? prev.driver.phone_number,
+                        },
+                      }
+                    : prev
+                );
+                setActionSuccess('Profile updated successfully.');
+              }}
             />
 
             {/* 4 Summary Cards matching civic design system */}

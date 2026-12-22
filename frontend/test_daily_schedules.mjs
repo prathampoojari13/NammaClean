@@ -132,4 +132,22 @@ test('DriverDashboard, WorkerDashboard, and CitizenSidebar wire My Work Schedule
   assert.match(supervisorDashSource, /Fleet Monitoring/);
   assert.doesNotMatch(supervisorDashSource, /onClick=\{\(\) => setActiveTab\(/);
   assert.doesNotMatch(supervisorDashSource, /\[searchParams,\s*activeTab\]/);
+  // Edit Profile entry point wired consistently across Driver, Worker, and Officer dashboards
+  const editProfileModalSource = fs.readFileSync(
+    path.join(__dirname, 'src/components/dashboard/EditProfileModal.tsx'),
+    'utf8'
+  );
+  const citizenBannerSource = fs.readFileSync(
+    path.join(__dirname, 'src/components/dashboard/CitizenBanner.tsx'),
+    'utf8'
+  );
+  assert.match(citizenBannerSource, /onEditProfile/);
+  assert.match(citizenBannerSource, /Edit Profile/);
+  assert.match(driverDashSource, /EditProfileModal/);
+  assert.match(workerDashSource, /EditProfileModal/);
+  assert.match(supervisorDashSource, /EditProfileModal/);
+  assert.match(editProfileModalSource, /\/users\/me/);
+  assert.match(editProfileModalSource, /Save Changes/);
+  assert.doesNotMatch(editProfileModalSource, /ward_id:/);
+  assert.doesNotMatch(editProfileModalSource, /role:/);
 });

@@ -26,6 +26,7 @@ import { CitizenBanner } from '../../components/dashboard/CitizenBanner';
 import { PublicVehicleMap } from '../../components/map/PublicVehicleMap';
 import { VehicleDetailsPanel } from '../../components/dashboard/VehicleDetailsPanel';
 import { DailyWorkforceSchedulingPanel } from '../../components/dashboard/DailyWorkforceSchedulingPanel';
+import { EditProfileModal } from '../../components/dashboard/EditProfileModal';
 import { hasCurrentVehicleSignal } from '../../utils/publicMapFreshness';
 import { Button } from '../../components/ui/Button';
 import { Alert } from '../../components/ui/Alert';
@@ -151,6 +152,7 @@ export const SupervisorDashboard: React.FC = () => {
   const validTabs: SupervisorTab[] = ['dashboard', 'vehicles', 'drivers', 'reports', 'workers', 'daily-schedules', 'attendance', 'analytics'];
 
   const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [isEditProfileOpen, setIsEditProfileOpen] = useState(false);
   const [isLoadingUser, setIsLoadingUser] = useState(true);
   const [activeTab, setActiveTab] = useState<SupervisorTab>(
     urlTab && validTabs.includes(urlTab) ? urlTab : 'dashboard'
@@ -842,6 +844,16 @@ export const SupervisorDashboard: React.FC = () => {
               subtitle="Manage your ward workforce, daily schedules, and attendance."
               roleBadge={currentUser?.role === 'MUNICIPAL_ADMIN' ? 'Municipal Administration' : 'Ward Supervision'}
               showBirds={false}
+              onEditProfile={() => setIsEditProfileOpen(true)}
+            />
+            <EditProfileModal
+              isOpen={isEditProfileOpen}
+              user={currentUser}
+              onClose={() => setIsEditProfileOpen(false)}
+              onSaved={(updated) => {
+                setCurrentUser(updated);
+                setNotice({ type: 'success', message: 'Profile updated successfully.' });
+              }}
             />
 
             {/* 4 Operational Summary Cards matching civic design system */}

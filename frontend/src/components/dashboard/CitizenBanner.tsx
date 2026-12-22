@@ -1,4 +1,5 @@
 import React from 'react';
+import { Pencil } from 'lucide-react';
 import type { User } from '../../types';
 import { resolveUserDisplayName } from '../../utils/userDisplayName';
 
@@ -12,6 +13,7 @@ interface CitizenBannerProps {
   subtitle?: string;
   roleBadge?: string;
   showBirds?: boolean;
+  onEditProfile?: () => void;
 }
 
 export const CitizenBanner: React.FC<CitizenBannerProps> = ({
@@ -22,6 +24,7 @@ export const CitizenBanner: React.FC<CitizenBannerProps> = ({
   subtitle = 'Together for a cleaner and greener Bengaluru 🌱',
   roleBadge,
   showBirds = true,
+  onEditProfile,
 }) => {
   const displayName = resolveUserDisplayName(user, userName);
 
@@ -29,26 +32,49 @@ export const CitizenBanner: React.FC<CitizenBannerProps> = ({
     <div className="nc-welcome">
       <div className="nc-welcome-header-row">
         <div className="nc-welcome-text">
-          {roleBadge && (
-            <div
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                padding: '3px 10px',
-                borderRadius: '999px',
-                backgroundColor: '#E8F5E9',
-                color: '#2E7D32',
-                fontSize: '0.75rem',
-                fontWeight: 700,
-                letterSpacing: '0.03em',
-                textTransform: 'uppercase',
-                marginBottom: '0.35rem',
-                border: '1px solid #C8E6C9',
-              }}
-            >
-              {roleBadge}
-            </div>
-          )}
+          <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '0.35rem' }}>
+            {roleBadge && (
+              <div
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  padding: '3px 10px',
+                  borderRadius: '999px',
+                  backgroundColor: '#E8F5E9',
+                  color: '#2E7D32',
+                  fontSize: '0.75rem',
+                  fontWeight: 700,
+                  letterSpacing: '0.03em',
+                  textTransform: 'uppercase',
+                  border: '1px solid #C8E6C9',
+                }}
+              >
+                {roleBadge}
+              </div>
+            )}
+            {onEditProfile && !isLoading && (
+              <button
+                type="button"
+                onClick={onEditProfile}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '0.35rem',
+                  padding: '3px 10px',
+                  borderRadius: '999px',
+                  backgroundColor: '#FFFFFF',
+                  color: '#063321',
+                  fontSize: '0.74rem',
+                  fontWeight: 700,
+                  border: '1px solid #063321',
+                  cursor: 'pointer',
+                }}
+              >
+                <Pencil size={12} aria-hidden="true" />
+                <span>Edit Profile</span>
+              </button>
+            )}
+          </div>
           {isLoading ? (
             <h1>{titlePrefix}!</h1>
           ) : displayName ? (

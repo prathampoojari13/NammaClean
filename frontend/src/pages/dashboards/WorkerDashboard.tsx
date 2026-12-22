@@ -21,6 +21,7 @@ import { CitizenHeader } from '../../components/layout/CitizenHeader';
 import { CitizenBanner } from '../../components/dashboard/CitizenBanner';
 import { PublicVehicleMap } from '../../components/map/PublicVehicleMap';
 import { MyDailyScheduleCard } from '../../components/dashboard/MyDailyScheduleCard';
+import { EditProfileModal } from '../../components/dashboard/EditProfileModal';
 import {
   fetchMyDailySchedules,
   type DailyScheduleItem,
@@ -78,6 +79,7 @@ export type WorkerTab =
 export const WorkerDashboard: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const [currentUser, setCurrentUser] = useState<UserType | null>(null);
+  const [isEditProfileOpen, setIsEditProfileOpen] = useState(false);
   const [assignment, setAssignment] = useState<WorkerAssignment | null>(null);
   const [todayRecord, setTodayRecord] = useState<AttendanceDailyItem | null>(null);
   const [scheduleData, setScheduleData] = useState<WorkerScheduleResponse | null>(null);
@@ -527,15 +529,27 @@ export const WorkerDashboard: React.FC = () => {
               const greetingPrefix = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
               const firstName = currentUser?.full_name ? currentUser.full_name.trim().split(' ')[0] : 'Pourakarmika';
               return (
-                <CitizenBanner
-                  user={currentUser}
-                  userName={firstName}
-                  isLoading={isLoading}
-                  titlePrefix={greetingPrefix}
-                  subtitle="Your daily assignment, muster roll-call, and shift attendance in one place."
-                  roleBadge={currentUser?.role === 'DRIVER' ? 'Collection Driver' : 'Pourakarmika'}
-                  showBirds={false}
-                />
+                <>
+                  <CitizenBanner
+                    user={currentUser}
+                    userName={firstName}
+                    isLoading={isLoading}
+                    titlePrefix={greetingPrefix}
+                    subtitle="Your daily assignment, muster roll-call, and shift attendance in one place."
+                    roleBadge={currentUser?.role === 'DRIVER' ? 'Collection Driver' : 'Pourakarmika'}
+                    showBirds={false}
+                    onEditProfile={() => setIsEditProfileOpen(true)}
+                  />
+                  <EditProfileModal
+                    isOpen={isEditProfileOpen}
+                    user={currentUser}
+                    onClose={() => setIsEditProfileOpen(false)}
+                    onSaved={(updated) => {
+                      setCurrentUser(updated);
+                      setActionNotice({ type: 'success', message: 'Profile updated successfully.' });
+                    }}
+                  />
+                </>
               );
             })()}
 
