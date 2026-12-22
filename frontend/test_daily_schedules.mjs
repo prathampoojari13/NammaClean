@@ -102,6 +102,9 @@ test('DriverDashboard, WorkerDashboard, and CitizenSidebar wire My Work Schedule
   assert.match(schedulingPanelSource, /fetchDailySchedule\(sched\.parent_schedule_id\)/);
   assert.match(schedulingPanelSource, /\(!editingScheduleId \|\| editScope === 'recurring'\)/);
   assert.match(schedulingPanelSource, /Save Changes/);
+  // Regression guard: officer scheduling card must not expose premature Start Shift button
+  assert.doesNotMatch(schedulingPanelSource, /<span>Start Shift<\/span>|>[\s]*Start Shift[\s]*</);
+  assert.match(schedulingPanelSource, /Complete/);
   assert.match(dailyApiSource, /updateRecurringDailySchedule/);
   assert.match(dailyApiSource, /\/recurring/);
   assert.match(schedulingPanelSource, /Delete this daily shift\?/);

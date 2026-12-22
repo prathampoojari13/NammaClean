@@ -5,7 +5,6 @@ import {
   Clock,
   Edit3,
   MapPin,
-  Play,
   Plus,
   RefreshCw,
   Send,
@@ -27,7 +26,6 @@ import {
   fetchDailyScheduleAvailability,
   fetchDailySchedules,
   publishDailySchedule,
-  startDailySchedule,
   stopDailyScheduleRecurrence,
   updateDailySchedule,
   updateRecurringDailySchedule,
@@ -342,7 +340,7 @@ export const DailyWorkforceSchedulingPanel: React.FC<DailyWorkforceSchedulingPan
     sched.status === 'DRAFT' && sched.attendance_linked_count === 0;
 
   const handleAction = async (
-    action: 'publish' | 'start' | 'complete' | 'cancel' | 'delete' | 'stop-recurrence',
+    action: 'publish' | 'complete' | 'cancel' | 'delete' | 'stop-recurrence',
     scheduleId: string
   ) => {
     let cancelReason: string | undefined;
@@ -381,9 +379,6 @@ export const DailyWorkforceSchedulingPanel: React.FC<DailyWorkforceSchedulingPan
       if (action === 'publish') {
         await publishDailySchedule(scheduleId);
         setSuccessMsg('Schedule published.');
-      } else if (action === 'start') {
-        await startDailySchedule(scheduleId);
-        setSuccessMsg('Schedule started.');
       } else if (action === 'complete') {
         await completeDailySchedule(scheduleId);
         setSuccessMsg('Schedule completed.');
@@ -1070,12 +1065,6 @@ export const DailyWorkforceSchedulingPanel: React.FC<DailyWorkforceSchedulingPan
                       <Button onClick={() => handleAction('publish', sched.id)} disabled={isSubmitting}>
                         <Send size={14} />
                         Publish
-                      </Button>
-                    )}
-                    {sched.status === 'PUBLISHED' && (
-                      <Button onClick={() => handleAction('start', sched.id)} disabled={isSubmitting}>
-                        <Play size={14} />
-                        Start Shift
                       </Button>
                     )}
                     {sched.status === 'IN_PROGRESS' && (
