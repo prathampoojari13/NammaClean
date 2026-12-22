@@ -1398,7 +1398,7 @@ export const SupervisorDashboard: React.FC = () => {
                         border: '1px solid #BBF7D0',
                       }}
                     >
-                      &#9679; Auto-polling every 15s
+                      &#9679; Map updates every 25s
                     </span>
                     <span
                       style={{
