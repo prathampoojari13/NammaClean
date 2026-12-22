@@ -839,10 +839,29 @@ export const DriverDashboard: React.FC = () => {
 
   const serverSyncTimestamp =
     lastPingTime ?? (coordSource === 'server' ? (lastCoords?.timestamp ?? null) : null);
+  const telemetryAgeMs =
+    serverSyncTimestamp !== null ? now.getTime() - serverSyncTimestamp.getTime() : null;
+  const isTelemetryFutureSkew = telemetryAgeMs !== null && telemetryAgeMs < -5 * 60 * 1000;
   const isGpsStale =
     lastCoords !== null &&
     serverSyncTimestamp !== null &&
-    Date.now() - serverSyncTimestamp.getTime() > 15 * 60 * 1000;
+    telemetryAgeMs !== null &&
+    !isTelemetryFutureSkew &&
+    telemetryAgeMs > 15 * 60 * 1000;
+  const isTelemetryFresh =
+    lastCoords !== null &&
+    serverSyncTimestamp !== null &&
+    telemetryAgeMs !== null &&
+    !isTelemetryFutureSkew &&
+    telemetryAgeMs <= 15 * 60 * 1000;
+  const isLiveGps = isOnDuty && isGpsActive && isTelemetryFresh;
+  const gpsStateBadge = isLiveGps
+    ? { label: '● LIVE GPS', bg: '#E8F5E9', color: '#15803D', border: '#86EFAC' }
+    : isGpsStale
+      ? { label: isOnDuty ? '⚠ STALE GPS' : '○ OFF DUTY · STALE GPS', bg: '#FEF3C7', color: '#92400E', border: '#FDE68A' }
+      : !isOnDuty
+        ? { label: '○ OFF DUTY / STANDBY', bg: '#F1F5F9', color: '#475569', border: '#CBD5E1' }
+        : { label: '○ AWAITING TELEMETRY', bg: '#F1F5F9', color: '#64748B', border: '#CBD5E1' };
 
   const driver = driverContext?.driver;
   const vehicle = driverContext?.assigned_vehicle;
@@ -1130,6 +1149,253 @@ export const DriverDashboard: React.FC = () => {
             {/* TAB 1: OPERATIONAL OVERVIEW & SHIFT CONTROL */}
             {activeTab === 'dashboard' && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+                {/* Tomorrow's Shift & Reminders */}
+                <div
+                  style={{
+                    backgroundColor: '#FFFFFF',
+                    borderRadius: '16px',
+                    padding: '1.5rem',
+                    border: '1px solid #D5E3D7',
+                    boxShadow: '0 2px 8px rgba(0,0,0,0.04)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '1rem',
+                  }}
+                >
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      flexWrap: 'wrap',
+                      gap: '0.75rem',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+                      <div
+                        style={{
+                          padding: '8px',
+                          borderRadius: '10px',
+                          backgroundColor: '#EFF6FF',
+                          color: '#1D4ED8',
+                        }}
+                      >
+                        <Clock size={20} />
+                      </div>
+                      <div>
+                        <h2 style={{ margin: 0, fontSize: '1.15rem', fontWeight: 750, color: '#183B2A' }}>
+                          Tomorrow&apos;s Shift
+                        </h2>
+                        <div style={{ fontSize: '0.8rem', color: '#5A7565' }}>
+                          Published daily assignment &amp; attendance reminders (IST)
+                        </div>
+                      </div>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      onClick={handleToggleBrowserReminders}
+                    >
+                      <Bell size={15} />
+                      <span>
+                        {browserRemindersEnabled
+                          ? 'Browser Reminders On'
+                          : 'Enable Browser Reminders'}
+                      </span>
+                    </Button>
+                  </div>
+
+                  {reminderPrefNotice && (
+                    <div
+                      style={{
+                        fontSize: '0.8rem',
+                        color: '#334155',
+                        backgroundColor: '#F8FAFC',
+                        border: '1px solid #E2E8F0',
+                        padding: '0.55rem 0.85rem',
+                        borderRadius: '8px',
+                      }}
+                    >
+                      {reminderPrefNotice}
+                    </div>
+                  )}
+
+                  {activeReminders.length > 0 && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
+                      {activeReminders.map((rem) => (
+                        <div
+                          key={rem.key}
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            flexWrap: 'wrap',
+                            gap: '0.65rem',
+                            padding: '0.75rem 1rem',
+                            borderRadius: '10px',
+                            backgroundColor:
+                              rem.stage === 'WINDOW_OPEN'
+                                ? '#DCFCE7'
+                                : rem.stage === 'BEFORE_30M'
+                                  ? '#FEF3C7'
+                                  : '#EFF6FF',
+                            border: `1px solid ${
+                              rem.stage === 'WINDOW_OPEN'
+                                ? '#86EFAC'
+                                : rem.stage === 'BEFORE_30M'
+                                  ? '#FCD34D'
+                                  : '#BFDBFE'
+                            }`,
+                            color:
+                              rem.stage === 'WINDOW_OPEN'
+                                ? '#166534'
+                                : rem.stage === 'BEFORE_30M'
+                                  ? '#92400E'
+                                  : '#1E40AF',
+                            fontSize: '0.85rem',
+                          }}
+                        >
+                          <div>
+                            <strong>{rem.title}:</strong> {rem.message}
+                          </div>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            onClick={() => setActiveTab(rem.targetTab)}
+                            style={{ fontSize: '0.78rem', padding: '5px 10px' }}
+                          >
+                            {rem.targetTab === 'attendance' ? 'Open Attendance' : 'View Schedule'}
+                          </Button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {tomorrowShift ? (
+                    <div
+                      style={{
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '0.85rem',
+                        padding: '1rem 1.25rem',
+                        borderRadius: '12px',
+                        backgroundColor: '#F8FAFC',
+                        border: '1px solid #E2E8F0',
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          flexWrap: 'wrap',
+                          gap: '0.5rem',
+                        }}
+                      >
+                        <div style={{ fontWeight: 750, color: '#183B2A', fontSize: '0.98rem' }}>
+                          {formatIstDateWithWeekday(tomorrowShift.work_date)} &bull;{' '}
+                          {formatTime24To12(tomorrowShift.shift_start_time)} –{' '}
+                          {formatTime24To12(tomorrowShift.shift_end_time)} IST
+                          {tomorrowShift.is_overnight ? ' (Overnight)' : ''}
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                          {tomorrowCountdown && (
+                            <span
+                              style={{
+                                fontSize: '0.78rem',
+                                fontWeight: 700,
+                                padding: '0.2rem 0.65rem',
+                                borderRadius: '999px',
+                                backgroundColor: '#EFF6FF',
+                                color: '#1E40AF',
+                                border: '1px solid #BFDBFE',
+                              }}
+                            >
+                              {tomorrowCountdown}
+                            </span>
+                          )}
+                          <span
+                            style={{
+                              fontSize: '0.75rem',
+                              fontWeight: 700,
+                              padding: '0.2rem 0.65rem',
+                              borderRadius: '999px',
+                              backgroundColor: '#DBEAFE',
+                              color: '#1D4ED8',
+                              border: '1px solid #93C5FD',
+                            }}
+                          >
+                            {tomorrowShift.status.replace('_', ' ')}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div
+                        style={{
+                          display: 'grid',
+                          gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
+                          gap: '0.75rem',
+                          fontSize: '0.84rem',
+                        }}
+                      >
+                        <div>
+                          <div style={{ color: '#64748B', fontWeight: 600 }}>Vehicle</div>
+                          <strong style={{ color: '#1E293B' }}>
+                            {tomorrowShift.vehicle_registration
+                              ? `${tomorrowShift.vehicle_registration}${tomorrowShift.vehicle_type ? ` (${tomorrowShift.vehicle_type.replace('_', ' ')})` : ''}`
+                              : 'Not assigned'}
+                          </strong>
+                        </div>
+                        <div>
+                          <div style={{ color: '#64748B', fontWeight: 600 }}>Route</div>
+                          <strong style={{ color: '#0369A1' }}>
+                            {tomorrowShift.route_name || 'Not assigned'}
+                          </strong>
+                        </div>
+                        <div>
+                          <div style={{ color: '#64748B', fontWeight: 600 }}>Operational Ward</div>
+                          <strong style={{ color: '#1E293B' }}>
+                            {tomorrowShift.ward_name || ward?.display_name || tomorrowShift.ward_code || 'Assigned Ward'}
+                          </strong>
+                        </div>
+                        <div>
+                          <div style={{ color: '#64748B', fontWeight: 600 }}>Muster Station</div>
+                          <strong style={{ color: '#1E293B' }}>
+                            {tomorrowShift.muster_point_name || driverAssignment?.muster_point_name || 'Ward Default'}
+                          </strong>
+                          <div style={{ fontSize: '0.76rem', color: '#64748B' }}>
+                            {driverAssignment?.geofence_radius_meters || 150}m GPS geofence
+                          </div>
+                        </div>
+                      </div>
+
+                      {tomorrowWindowInfo && (
+                        <div style={{ fontSize: '0.82rem', color: '#334155', fontWeight: 600 }}>
+                          <strong>Check-in opens:</strong> {tomorrowWindowInfo.opensLabel} &bull;{' '}
+                          <strong>Check-in closes:</strong> {tomorrowWindowInfo.closesLabel}
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div
+                      style={{
+                        padding: '1rem 1.25rem',
+                        borderRadius: '12px',
+                        backgroundColor: '#F8FAFC',
+                        border: '1px dashed #CBD5E1',
+                        color: '#64748B',
+                        fontSize: '0.88rem',
+                      }}
+                    >
+                      No shift is currently scheduled for tomorrow. Please contact your ward supervisor.
+                    </div>
+                  )}
+
+                  <div style={{ fontSize: '0.75rem', color: '#64748B' }}>
+                    Note: Browser reminders work while this dashboard tab is open. Background mobile push notifications require server-side Web Push (VAPID) configuration.
+                  </div>
+                </div>
+
                 {/* Top Row: Duty Shift Controller & Vehicle Allocation */}
                 <div
                   style={{
@@ -1550,10 +1816,16 @@ export const DriverDashboard: React.FC = () => {
                       <MapPin size={20} color="#183B2A" />
                       <div>
                         <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 750, color: '#183B2A' }}>
-                          Live Fleet GPS Tracking &amp; Position
+                          {isLiveGps ? 'Live Fleet GPS Tracking & Position' : 'Fleet GPS Position & Map'}
                         </h3>
                         <p style={{ margin: '0.15rem 0 0', fontSize: '0.8rem', color: '#5A7565' }}>
-                          Real-time device coordinates plotted on BBMP municipal collection corridor
+                          {isLiveGps
+                            ? 'Recent live telemetry plotted on BBMP municipal collection corridor'
+                            : isGpsStale
+                              ? 'Last known server-recorded position (historical — not active live tracking)'
+                              : !isOnDuty
+                                ? 'Driver is OFF DUTY. Active GPS broadcasting is not running.'
+                                : 'Awaiting fresh GPS telemetry from driver device'}
                         </p>
                       </div>
                     </div>
@@ -1566,23 +1838,15 @@ export const DriverDashboard: React.FC = () => {
                           fontWeight: 700,
                           padding: '4px 10px',
                           borderRadius: '999px',
-                          backgroundColor: isGpsActive ? '#E8F5E9' : '#F1F5F9',
-                          color: isGpsActive ? '#15803D' : '#64748B',
-                          border: `1px solid ${isGpsActive ? '#86EFAC' : '#CBD5E1'}`,
+                          backgroundColor: gpsStateBadge.bg,
+                          color: gpsStateBadge.color,
+                          border: `1px solid ${gpsStateBadge.border}`,
                           display: 'inline-flex',
                           alignItems: 'center',
                           gap: '0.35rem',
                         }}
                       >
-                        <span
-                          style={{
-                            width: '6px',
-                            height: '6px',
-                            borderRadius: '50%',
-                            backgroundColor: isGpsActive ? '#22C55E' : '#94A3B8',
-                          }}
-                        />
-                        {isGpsActive ? '● Signal Ingested' : '○ Standby'}
+                        {gpsStateBadge.label}
                       </span>
 
                       {/* Map Layer Mode Switcher */}
@@ -1696,15 +1960,23 @@ export const DriverDashboard: React.FC = () => {
                     <span>
                       Speed:{' '}
                       <strong style={{ color: '#0F172A' }}>
-                        {lastCoords?.speed ? `${Math.round(lastCoords.speed * 3.6)} km/h` : '0 km/h'}
+                        {typeof lastCoords?.speed === 'number' && Number.isFinite(lastCoords.speed)
+                          ? `${Math.round(lastCoords.speed * 3.6)} km/h`
+                          : '—'}
                       </strong>
                     </span>
                     <span>
-                      Last Server Sync:{' '}
+                      Last Telemetry (IST):{' '}
                       <strong style={{ color: '#0F172A' }}>
                         {lastPingTime
-                          ? lastPingTime.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
-                          : 'Not transmitted yet'}
+                          ? `${lastPingTime.toLocaleTimeString('en-IN', {
+                              timeZone: 'Asia/Kolkata',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                              second: '2-digit',
+                              hour12: true,
+                            })} IST`
+                          : 'No telemetry recorded'}
                       </strong>
                     </span>
                   </div>
@@ -1790,253 +2062,6 @@ export const DriverDashboard: React.FC = () => {
                         No activity events recorded yet. Start duty to begin telemetry broadcasting.
                       </div>
                     )}
-                  </div>
-                </div>
-
-                {/* Tomorrow's Shift & Reminders */}
-                <div
-                  style={{
-                    backgroundColor: '#FFFFFF',
-                    borderRadius: '16px',
-                    padding: '1.5rem',
-                    border: '1px solid #D5E3D7',
-                    boxShadow: '0 2px 8px rgba(0,0,0,0.04)',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: '1rem',
-                  }}
-                >
-                  <div
-                    style={{
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                      flexWrap: 'wrap',
-                      gap: '0.75rem',
-                    }}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
-                      <div
-                        style={{
-                          padding: '8px',
-                          borderRadius: '10px',
-                          backgroundColor: '#EFF6FF',
-                          color: '#1D4ED8',
-                        }}
-                      >
-                        <Clock size={20} />
-                      </div>
-                      <div>
-                        <h2 style={{ margin: 0, fontSize: '1.15rem', fontWeight: 750, color: '#183B2A' }}>
-                          Tomorrow&apos;s Shift
-                        </h2>
-                        <div style={{ fontSize: '0.8rem', color: '#5A7565' }}>
-                          Published daily assignment &amp; attendance reminders (IST)
-                        </div>
-                      </div>
-                    </div>
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      onClick={handleToggleBrowserReminders}
-                    >
-                      <Bell size={15} />
-                      <span>
-                        {browserRemindersEnabled
-                          ? 'Browser Reminders On'
-                          : 'Enable Browser Reminders'}
-                      </span>
-                    </Button>
-                  </div>
-
-                  {reminderPrefNotice && (
-                    <div
-                      style={{
-                        fontSize: '0.8rem',
-                        color: '#334155',
-                        backgroundColor: '#F8FAFC',
-                        border: '1px solid #E2E8F0',
-                        padding: '0.55rem 0.85rem',
-                        borderRadius: '8px',
-                      }}
-                    >
-                      {reminderPrefNotice}
-                    </div>
-                  )}
-
-                  {activeReminders.length > 0 && (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
-                      {activeReminders.map((rem) => (
-                        <div
-                          key={rem.key}
-                          style={{
-                            display: 'flex',
-                            justifyContent: 'space-between',
-                            alignItems: 'center',
-                            flexWrap: 'wrap',
-                            gap: '0.65rem',
-                            padding: '0.75rem 1rem',
-                            borderRadius: '10px',
-                            backgroundColor:
-                              rem.stage === 'WINDOW_OPEN'
-                                ? '#DCFCE7'
-                                : rem.stage === 'BEFORE_30M'
-                                  ? '#FEF3C7'
-                                  : '#EFF6FF',
-                            border: `1px solid ${
-                              rem.stage === 'WINDOW_OPEN'
-                                ? '#86EFAC'
-                                : rem.stage === 'BEFORE_30M'
-                                  ? '#FCD34D'
-                                  : '#BFDBFE'
-                            }`,
-                            color:
-                              rem.stage === 'WINDOW_OPEN'
-                                ? '#166534'
-                                : rem.stage === 'BEFORE_30M'
-                                  ? '#92400E'
-                                  : '#1E40AF',
-                            fontSize: '0.85rem',
-                          }}
-                        >
-                          <div>
-                            <strong>{rem.title}:</strong> {rem.message}
-                          </div>
-                          <Button
-                            type="button"
-                            variant="outline"
-                            onClick={() => setActiveTab(rem.targetTab)}
-                            style={{ fontSize: '0.78rem', padding: '5px 10px' }}
-                          >
-                            {rem.targetTab === 'attendance' ? 'Open Attendance' : 'View Schedule'}
-                          </Button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-
-                  {tomorrowShift ? (
-                    <div
-                      style={{
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: '0.85rem',
-                        padding: '1rem 1.25rem',
-                        borderRadius: '12px',
-                        backgroundColor: '#F8FAFC',
-                        border: '1px solid #E2E8F0',
-                      }}
-                    >
-                      <div
-                        style={{
-                          display: 'flex',
-                          justifyContent: 'space-between',
-                          alignItems: 'center',
-                          flexWrap: 'wrap',
-                          gap: '0.5rem',
-                        }}
-                      >
-                        <div style={{ fontWeight: 750, color: '#183B2A', fontSize: '0.98rem' }}>
-                          {formatIstDateWithWeekday(tomorrowShift.work_date)} &bull;{' '}
-                          {formatTime24To12(tomorrowShift.shift_start_time)} –{' '}
-                          {formatTime24To12(tomorrowShift.shift_end_time)} IST
-                          {tomorrowShift.is_overnight ? ' (Overnight)' : ''}
-                        </div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-                          {tomorrowCountdown && (
-                            <span
-                              style={{
-                                fontSize: '0.78rem',
-                                fontWeight: 700,
-                                padding: '0.2rem 0.65rem',
-                                borderRadius: '999px',
-                                backgroundColor: '#EFF6FF',
-                                color: '#1E40AF',
-                                border: '1px solid #BFDBFE',
-                              }}
-                            >
-                              {tomorrowCountdown}
-                            </span>
-                          )}
-                          <span
-                            style={{
-                              fontSize: '0.75rem',
-                              fontWeight: 700,
-                              padding: '0.2rem 0.65rem',
-                              borderRadius: '999px',
-                              backgroundColor: '#DBEAFE',
-                              color: '#1D4ED8',
-                              border: '1px solid #93C5FD',
-                            }}
-                          >
-                            {tomorrowShift.status.replace('_', ' ')}
-                          </span>
-                        </div>
-                      </div>
-
-                      <div
-                        style={{
-                          display: 'grid',
-                          gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
-                          gap: '0.75rem',
-                          fontSize: '0.84rem',
-                        }}
-                      >
-                        <div>
-                          <div style={{ color: '#64748B', fontWeight: 600 }}>Vehicle</div>
-                          <strong style={{ color: '#1E293B' }}>
-                            {tomorrowShift.vehicle_registration
-                              ? `${tomorrowShift.vehicle_registration}${tomorrowShift.vehicle_type ? ` (${tomorrowShift.vehicle_type.replace('_', ' ')})` : ''}`
-                              : 'Not assigned'}
-                          </strong>
-                        </div>
-                        <div>
-                          <div style={{ color: '#64748B', fontWeight: 600 }}>Route</div>
-                          <strong style={{ color: '#0369A1' }}>
-                            {tomorrowShift.route_name || 'Not assigned'}
-                          </strong>
-                        </div>
-                        <div>
-                          <div style={{ color: '#64748B', fontWeight: 600 }}>Operational Ward</div>
-                          <strong style={{ color: '#1E293B' }}>
-                            {tomorrowShift.ward_name || ward?.display_name || tomorrowShift.ward_code || 'Assigned Ward'}
-                          </strong>
-                        </div>
-                        <div>
-                          <div style={{ color: '#64748B', fontWeight: 600 }}>Muster Station</div>
-                          <strong style={{ color: '#1E293B' }}>
-                            {tomorrowShift.muster_point_name || driverAssignment?.muster_point_name || 'Ward Default'}
-                          </strong>
-                          <div style={{ fontSize: '0.76rem', color: '#64748B' }}>
-                            {driverAssignment?.geofence_radius_meters || 150}m GPS geofence
-                          </div>
-                        </div>
-                      </div>
-
-                      {tomorrowWindowInfo && (
-                        <div style={{ fontSize: '0.82rem', color: '#334155', fontWeight: 600 }}>
-                          <strong>Check-in opens:</strong> {tomorrowWindowInfo.opensLabel} &bull;{' '}
-                          <strong>Check-in closes:</strong> {tomorrowWindowInfo.closesLabel}
-                        </div>
-                      )}
-                    </div>
-                  ) : (
-                    <div
-                      style={{
-                        padding: '1rem 1.25rem',
-                        borderRadius: '12px',
-                        backgroundColor: '#F8FAFC',
-                        border: '1px dashed #CBD5E1',
-                        color: '#64748B',
-                        fontSize: '0.88rem',
-                      }}
-                    >
-                      No shift is currently scheduled for tomorrow. Please contact your ward supervisor.
-                    </div>
-                  )}
-
-                  <div style={{ fontSize: '0.75rem', color: '#64748B' }}>
-                    Note: Browser reminders work while this dashboard tab is open. Background mobile push notifications require server-side Web Push (VAPID) configuration.
                   </div>
                 </div>
               </div>

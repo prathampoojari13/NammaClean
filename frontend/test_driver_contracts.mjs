@@ -312,3 +312,21 @@ test('12. DriverDashboard blocks START DUTY SHIFT for completed, cancelled, or e
   assert.match(driverDashSrc, /Today's shift has ended\./);
   assert.match(driverDashSrc, /Today's shift has been cancelled\./);
 });
+
+// Contract 13: Tomorrow's Shift precedes Shift Duty Control and GPS distinguishes LIVE / STALE / OFF DUTY honestly
+test('13. DriverDashboard places Tomorrow Shift first and reports truthful GPS telemetry state', () => {
+  const driverDashSrc = fs.readFileSync(
+    path.resolve('src/pages/dashboards/DriverDashboard.tsx'),
+    'utf8'
+  );
+  const tomorrowIdx = driverDashSrc.indexOf("Tomorrow&apos;s Shift");
+  const dutyCtrlIdx = driverDashSrc.indexOf('Shift Duty Control');
+  assert.ok(tomorrowIdx > 0 && dutyCtrlIdx > 0 && tomorrowIdx < dutyCtrlIdx,
+    'Tomorrow Shift card must render before Shift Duty Control');
+  assert.match(driverDashSrc, /● LIVE GPS/);
+  assert.match(driverDashSrc, /STALE GPS/);
+  assert.match(driverDashSrc, /OFF DUTY \/ STANDBY/);
+  assert.match(driverDashSrc, /Last Telemetry \(IST\):/);
+  assert.match(driverDashSrc, /No telemetry recorded/);
+  assert.match(driverDashSrc, /typeof lastCoords\?\.speed === 'number'/);
+});
