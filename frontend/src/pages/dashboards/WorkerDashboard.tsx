@@ -529,27 +529,15 @@ export const WorkerDashboard: React.FC = () => {
               const greetingPrefix = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
               const firstName = currentUser?.full_name ? currentUser.full_name.trim().split(' ')[0] : 'Pourakarmika';
               return (
-                <>
-                  <CitizenBanner
-                    user={currentUser}
-                    userName={firstName}
-                    isLoading={isLoading}
-                    titlePrefix={greetingPrefix}
-                    subtitle="Your daily assignment, muster roll-call, and shift attendance in one place."
-                    roleBadge={currentUser?.role === 'DRIVER' ? 'Collection Driver' : 'Pourakarmika'}
-                    showBirds={false}
-                    onEditProfile={() => setIsEditProfileOpen(true)}
-                  />
-                  <EditProfileModal
-                    isOpen={isEditProfileOpen}
-                    user={currentUser}
-                    onClose={() => setIsEditProfileOpen(false)}
-                    onSaved={(updated) => {
-                      setCurrentUser(updated);
-                      setActionNotice({ type: 'success', message: 'Profile updated successfully.' });
-                    }}
-                  />
-                </>
+                <CitizenBanner
+                  user={currentUser}
+                  userName={firstName}
+                  isLoading={isLoading}
+                  titlePrefix={greetingPrefix}
+                  subtitle="Your daily assignment, muster roll-call, and shift attendance in one place."
+                  roleBadge={currentUser?.role === 'DRIVER' ? 'Collection Driver' : 'Pourakarmika'}
+                  showBirds={false}
+                />
               );
             })()}
 
@@ -1518,7 +1506,8 @@ export const WorkerDashboard: React.FC = () => {
                       gap: '1.5rem',
                     }}
                   >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '1rem' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
                       <div
                         style={{
                           width: '64px',
@@ -1559,7 +1548,25 @@ export const WorkerDashboard: React.FC = () => {
                           </span>
                         </div>
                       </div>
+                      </div>
+                      <Button
+                        type="button"
+                        variant="primary"
+                        onClick={() => setIsEditProfileOpen(true)}
+                        style={{ backgroundColor: '#063321', borderColor: '#063321', color: '#FFFFFF', fontSize: '0.84rem', padding: '0.5rem 0.95rem' }}
+                      >
+                        Edit Profile
+                      </Button>
                     </div>
+                    <EditProfileModal
+                      isOpen={isEditProfileOpen}
+                      user={currentUser}
+                      onClose={() => setIsEditProfileOpen(false)}
+                      onSaved={(updated) => {
+                        setCurrentUser(updated);
+                        setActionNotice({ type: 'success', message: 'Profile updated successfully.' });
+                      }}
+                    />
 
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', backgroundColor: '#F8FAFC', padding: '1.25rem', borderRadius: '12px', fontSize: '0.9rem' }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between' }}>
@@ -1583,6 +1590,18 @@ export const WorkerDashboard: React.FC = () => {
                       <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                         <span style={{ color: '#64748B' }}>Assigned Muster Depot:</span>
                         <strong style={{ color: '#1E293B' }}>{assignment?.muster_point_name || 'Yelahanka Satellite Town Depot'}</strong>
+                      </div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                        <span style={{ color: '#64748B' }}>Phone Number:</span>
+                        <strong style={{ color: '#1E293B' }}>{currentUser?.phone_number || 'Not provided'}</strong>
+                      </div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                        <span style={{ color: '#64748B' }}>Locality:</span>
+                        <strong style={{ color: '#1E293B' }}>{currentUser?.locality || 'Not provided'}</strong>
+                      </div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                        <span style={{ color: '#64748B' }}>Address:</span>
+                        <strong style={{ color: '#1E293B' }}>{currentUser?.address || 'Not provided'}</strong>
                       </div>
                     </div>
                   </div>

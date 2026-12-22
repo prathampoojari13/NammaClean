@@ -146,6 +146,10 @@ test('DriverDashboard, WorkerDashboard, and CitizenSidebar wire My Work Schedule
   assert.match(driverDashSource, /EditProfileModal/);
   assert.match(workerDashSource, /EditProfileModal/);
   assert.match(supervisorDashSource, /EditProfileModal/);
+  assert.match(supervisorDashSource, /activeTab === 'profile'/);
+  assert.doesNotMatch(driverDashSource, /onEditProfile=\{\(\) => setIsEditProfileOpen\(true\)\}/);
+  assert.doesNotMatch(workerDashSource, /onEditProfile=\{\(\) => setIsEditProfileOpen\(true\)\}/);
+  assert.doesNotMatch(supervisorDashSource, /onEditProfile=\{\(\) => setIsEditProfileOpen\(true\)\}/);
   assert.match(editProfileModalSource, /\/users\/me/);
   assert.match(editProfileModalSource, /Save Changes/);
   assert.match(editProfileModalSource, /createPortal\(/);

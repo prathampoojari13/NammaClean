@@ -1021,28 +1021,6 @@ export const DriverDashboard: React.FC = () => {
               subtitle="Municipal Solid Waste Collection Fleet & Live GPS Telemetry Portal"
               roleBadge="Driver Operations"
               showBirds={true}
-              onEditProfile={() => setIsEditProfileOpen(true)}
-            />
-            <EditProfileModal
-              isOpen={isEditProfileOpen}
-              user={currentUser}
-              onClose={() => setIsEditProfileOpen(false)}
-              onSaved={(updated) => {
-                setCurrentUser(updated);
-                setDriverContext((prev) =>
-                  prev
-                    ? {
-                        ...prev,
-                        driver: {
-                          ...prev.driver,
-                          full_name: updated.full_name ?? prev.driver.full_name,
-                          phone_number: updated.phone_number ?? prev.driver.phone_number,
-                        },
-                      }
-                    : prev
-                );
-                setActionSuccess('Profile updated successfully.');
-              }}
             />
 
             {/* 4 Summary Cards matching civic design system */}
@@ -2539,12 +2517,45 @@ export const DriverDashboard: React.FC = () => {
                     boxShadow: '0 2px 8px rgba(0,0,0,0.04)',
                   }}
                 >
-                  <h2 style={{ margin: '0 0 0.4rem', fontSize: '1.25rem', fontWeight: 750, color: '#183B2A' }}>
-                    Driver Account Credentials
-                  </h2>
-                  <p style={{ margin: '0 0 1.25rem', fontSize: '0.85rem', color: '#5A7565' }}>
-                    Official workforce identification for BBMP Solid Waste Management.
-                  </p>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '0.75rem', marginBottom: '1.25rem' }}>
+                    <div>
+                      <h2 style={{ margin: '0 0 0.4rem', fontSize: '1.25rem', fontWeight: 750, color: '#183B2A' }}>
+                        Driver Account Credentials
+                      </h2>
+                      <p style={{ margin: 0, fontSize: '0.85rem', color: '#5A7565' }}>
+                        Official workforce identification for BBMP Solid Waste Management.
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="primary"
+                      onClick={() => setIsEditProfileOpen(true)}
+                      style={{ backgroundColor: '#063321', borderColor: '#063321', color: '#FFFFFF', fontSize: '0.84rem', padding: '0.5rem 0.95rem' }}
+                    >
+                      Edit Profile
+                    </Button>
+                  </div>
+                  <EditProfileModal
+                    isOpen={isEditProfileOpen}
+                    user={currentUser}
+                    onClose={() => setIsEditProfileOpen(false)}
+                    onSaved={(updated) => {
+                      setCurrentUser(updated);
+                      setDriverContext((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              driver: {
+                                ...prev.driver,
+                                full_name: updated.full_name ?? prev.driver.full_name,
+                                phone_number: updated.phone_number ?? prev.driver.phone_number,
+                              },
+                            }
+                          : prev
+                      );
+                      setActionSuccess('Profile updated successfully.');
+                    }}
+                  />
 
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
                     <div style={{ padding: '0.85rem 1rem', backgroundColor: '#F8FAFC', borderRadius: '10px', border: '1px solid #E2E8F0' }}>
@@ -2579,6 +2590,34 @@ export const DriverDashboard: React.FC = () => {
                       <div style={{ fontSize: '0.75rem', color: '#64748B', fontWeight: 600 }}>Account Operational Status</div>
                       <div style={{ fontSize: '1.05rem', fontWeight: 800, color: driver?.status === 'ACTIVE' ? '#15803D' : '#DC2626' }}>
                         {driver?.status}
+                      </div>
+                    </div>
+
+                    <div style={{ padding: '0.85rem 1rem', backgroundColor: '#F8FAFC', borderRadius: '10px', border: '1px solid #E2E8F0' }}>
+                      <div style={{ fontSize: '0.75rem', color: '#64748B', fontWeight: 600 }}>Phone Number</div>
+                      <div style={{ fontSize: '1rem', fontWeight: 700, color: '#0F172A' }}>
+                        {currentUser?.phone_number || driver?.phone_number || 'Not provided'}
+                      </div>
+                    </div>
+
+                    <div style={{ padding: '0.85rem 1rem', backgroundColor: '#F8FAFC', borderRadius: '10px', border: '1px solid #E2E8F0' }}>
+                      <div style={{ fontSize: '0.75rem', color: '#64748B', fontWeight: 600 }}>Operational Ward</div>
+                      <div style={{ fontSize: '1rem', fontWeight: 700, color: '#0F172A' }}>
+                        {ward?.display_name || driverAssignment?.ward_name || 'No ward assigned'}
+                      </div>
+                    </div>
+
+                    <div style={{ padding: '0.85rem 1rem', backgroundColor: '#F8FAFC', borderRadius: '10px', border: '1px solid #E2E8F0' }}>
+                      <div style={{ fontSize: '0.75rem', color: '#64748B', fontWeight: 600 }}>Locality</div>
+                      <div style={{ fontSize: '1rem', fontWeight: 700, color: '#0F172A' }}>
+                        {currentUser?.locality || 'Not provided'}
+                      </div>
+                    </div>
+
+                    <div style={{ padding: '0.85rem 1rem', backgroundColor: '#F8FAFC', borderRadius: '10px', border: '1px solid #E2E8F0' }}>
+                      <div style={{ fontSize: '0.75rem', color: '#64748B', fontWeight: 600 }}>Address</div>
+                      <div style={{ fontSize: '0.96rem', fontWeight: 600, color: '#0F172A' }}>
+                        {currentUser?.address || 'Not provided'}
                       </div>
                     </div>
                   </div>

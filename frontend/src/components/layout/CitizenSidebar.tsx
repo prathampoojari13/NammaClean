@@ -78,6 +78,7 @@ export const CitizenSidebar: React.FC<CitizenSidebarProps> = ({
           { id: 'attendance', label: 'Worker Attendance', icon: CalendarCheck, path: '/supervisor' },
           { id: 'analytics', label: 'Operations Roster', icon: BarChart3, path: '/supervisor' },
           { id: 'reports', label: 'Citizen Reports', icon: FileText, path: '/supervisor' },
+          { id: 'profile', label: 'My Profile', icon: User, path: '/supervisor' },
         ];
       case 'citizen':
       default:

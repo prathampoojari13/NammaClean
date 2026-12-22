@@ -143,13 +143,13 @@ const QrCodeDisplay: React.FC<{ token: string; size?: number }> = ({ token, size
   );
 };
 
-export type SupervisorTab = 'dashboard' | 'vehicles' | 'drivers' | 'reports' | 'workers' | 'daily-schedules' | 'attendance' | 'analytics';
+export type SupervisorTab = 'dashboard' | 'vehicles' | 'drivers' | 'reports' | 'workers' | 'daily-schedules' | 'attendance' | 'analytics' | 'profile';
 
 export const SupervisorDashboard: React.FC = () => {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const urlTab = searchParams.get('tab') as SupervisorTab | null;
-  const validTabs: SupervisorTab[] = ['dashboard', 'vehicles', 'drivers', 'reports', 'workers', 'daily-schedules', 'attendance', 'analytics'];
+  const validTabs: SupervisorTab[] = ['dashboard', 'vehicles', 'drivers', 'reports', 'workers', 'daily-schedules', 'attendance', 'analytics', 'profile'];
 
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [isEditProfileOpen, setIsEditProfileOpen] = useState(false);
@@ -844,16 +844,6 @@ export const SupervisorDashboard: React.FC = () => {
               subtitle="Manage your ward workforce, daily schedules, and attendance."
               roleBadge={currentUser?.role === 'MUNICIPAL_ADMIN' ? 'Municipal Administration' : 'Ward Supervision'}
               showBirds={false}
-              onEditProfile={() => setIsEditProfileOpen(true)}
-            />
-            <EditProfileModal
-              isOpen={isEditProfileOpen}
-              user={currentUser}
-              onClose={() => setIsEditProfileOpen(false)}
-              onSaved={(updated) => {
-                setCurrentUser(updated);
-                setNotice({ type: 'success', message: 'Profile updated successfully.' });
-              }}
             />
 
             {/* 4 Operational Summary Cards matching civic design system */}
@@ -2790,6 +2780,87 @@ export const SupervisorDashboard: React.FC = () => {
                   </table>
                 </div>
               )}
+            </div>
+          )}
+
+          {/* TAB: MY PROFILE */}
+          {activeTab === 'profile' && (
+            <div style={{ maxWidth: '640px', margin: '0 auto', width: '100%' }}>
+              <div
+                style={{
+                  backgroundColor: '#FFFFFF',
+                  borderRadius: '18px',
+                  padding: '2rem',
+                  border: '1px solid #D5E3D7',
+                  boxShadow: '0 4px 14px rgba(0,0,0,0.04)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '1.25rem',
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem' }}>
+                  <div>
+                    <h3 style={{ margin: 0, fontSize: '1.3rem', fontWeight: 750, color: '#183B2A' }}>
+                      {currentUser?.full_name || currentUser?.email?.split('@')[0] || 'Officer'}
+                    </h3>
+                    <div style={{ fontSize: '0.82rem', color: '#5A7565', marginTop: '0.2rem' }}>
+                      {currentUser?.role === 'MUNICIPAL_ADMIN' ? 'Municipal Administration' : 'Ward Supervision'}
+                    </div>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="primary"
+                    onClick={() => setIsEditProfileOpen(true)}
+                    style={{ backgroundColor: '#063321', borderColor: '#063321', color: '#FFFFFF', fontSize: '0.84rem', padding: '0.5rem 0.95rem' }}
+                  >
+                    Edit Profile
+                  </Button>
+                </div>
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.7rem', backgroundColor: '#F8FAFC', padding: '1.25rem', borderRadius: '12px', fontSize: '0.9rem', border: '1px solid #E2E8F0' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: '1rem' }}>
+                    <span style={{ color: '#64748B' }}>Full Name:</span>
+                    <strong style={{ color: '#1E293B' }}>{currentUser?.full_name || 'Not provided'}</strong>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: '1rem' }}>
+                    <span style={{ color: '#64748B' }}>Email:</span>
+                    <strong style={{ color: '#1E293B' }}>{currentUser?.email}</strong>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: '1rem' }}>
+                    <span style={{ color: '#64748B' }}>Phone Number:</span>
+                    <strong style={{ color: '#1E293B' }}>{currentUser?.phone_number || 'Not provided'}</strong>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: '1rem' }}>
+                    <span style={{ color: '#64748B' }}>Role:</span>
+                    <strong style={{ color: '#1E293B' }}>{currentUser?.role}</strong>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: '1rem' }}>
+                    <span style={{ color: '#64748B' }}>Official ID:</span>
+                    <strong style={{ color: '#0369A1' }}>{currentUser?.official_id || 'Not assigned'}</strong>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: '1rem' }}>
+                    <span style={{ color: '#64748B' }}>Operational Ward:</span>
+                    <strong style={{ color: '#1E293B' }}>{wardDisplayName || 'Not assigned'}</strong>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: '1rem' }}>
+                    <span style={{ color: '#64748B' }}>Locality:</span>
+                    <strong style={{ color: '#1E293B' }}>{currentUser?.locality || 'Not provided'}</strong>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: '1rem' }}>
+                    <span style={{ color: '#64748B' }}>Address:</span>
+                    <strong style={{ color: '#1E293B' }}>{currentUser?.address || 'Not provided'}</strong>
+                  </div>
+                </div>
+              </div>
+              <EditProfileModal
+                isOpen={isEditProfileOpen}
+                user={currentUser}
+                onClose={() => setIsEditProfileOpen(false)}
+                onSaved={(updated) => {
+                  setCurrentUser(updated);
+                  setNotice({ type: 'success', message: 'Profile updated successfully.' });
+                }}
+              />
             </div>
           )}
 
