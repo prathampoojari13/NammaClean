@@ -1427,3 +1427,70 @@ async def resolve_applicable_daily_schedule(
         return (in_progress_rank, in_window_rank, distance_seconds)
 
     return min(valid_candidates, key=_score)
+
+
+async def find_user_daily_schedules_for_date(
+    db: AsyncSession,
+    user_id: uuid.UUID,
+    target_date: date,
+) -> List[DailyWorkSchedule]:
+    """
+    Returns non-DRAFT DailyWorkSchedule rows genuinely assigned to `user_id`
+    (as driver_id or via DailyScheduleWorker) for `target_date`, or an overnight
+    shift started on `target_date - 1`. Never returns future-dated schedules.
+    """
+    yesterday = target_date - timedelta(days=1)
+    worker_subq = select(DailyScheduleWorker.daily_schedule_id).where(
+        DailyScheduleWorker.worker_id == user_id
+    )
+    stmt = (
+        select(DailyWorkSchedule)
+        .where(
+            DailyWorkSchedule.status != DailyScheduleStatus.DRAFT.value,
+            or_(
+                DailyWorkSchedule.work_date == target_date,
+                and_(
+                    DailyWorkSchedule.work_date == yesterday,
+                    DailyWorkSchedule.is_overnight.is_(True),
+                ),
+            ),
+            or_(
+                DailyWorkSchedule.driver_id == user_id,
+                DailyWorkSchedule.id.in_(worker_subq),
+            ),
+        )
+        .order_by(DailyWorkSchedule.work_date.desc(), DailyWorkSchedule.shift_start_time.asc())
+    )
+    res = await db.execute(stmt)
+    return list(res.scalars().all())
+
+
+def resolve_unambiguous_schedule_for_attendance(
+    candidates: Sequence[DailyWorkSchedule],
+    ward_id: Optional[uuid.UUID] = None,
+    muster_point_id: Optional[uuid.UUID] = None,
+) -> Optional[DailyWorkSchedule]:
+    """
+    Determines the single unambiguous DailyWorkSchedule matching an unlinked
+    AttendanceRecord using established ward and muster-station relationships.
+    Returns None if zero candidates exist or if multiple remain ambiguous.
+    """
+    if not candidates:
+        return None
+    if len(candidates) == 1:
+        return candidates[0]
+
+    pool = list(candidates)
+    if ward_id is not None:
+        ward_matches = [s for s in pool if s.ward_id == ward_id]
+        if len(ward_matches) == 1:
+            return ward_matches[0]
+        if ward_matches:
+            pool = ward_matches
+
+    if muster_point_id is not None:
+        mp_matches = [s for s in pool if s.muster_point_id == muster_point_id]
+        if len(mp_matches) == 1:
+            return mp_matches[0]
+
+    return None

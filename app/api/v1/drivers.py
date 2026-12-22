@@ -27,7 +27,12 @@ from app.models.attendance import AttendanceRecord
 from app.models.route import CollectionRoute
 from app.models.schedule import DailyWorkSchedule
 from app.services.attendance_service import get_kolkata_workday_date
-from app.services.daily_schedule_service import get_shift_interval_datetimes
+from app.services.daily_schedule_service import (
+    ATTENDANCE_ELIGIBLE_STATUSES,
+    find_user_daily_schedules_for_date,
+    get_shift_interval_datetimes,
+    resolve_unambiguous_schedule_for_attendance,
+)
 from app.services.schedule_service import get_kolkata_now
 from app.schemas.driver import (
     DriverCreateRequest,
@@ -715,6 +720,64 @@ async def start_driver_duty(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="Today's shift has ended. Duty cannot be started. Please contact your ward supervisor.",
             )
+    else:
+        # Unlinked attendance (daily_schedule_id is None): check schedules genuinely
+        # assigned to this driver for today (or active overnight from yesterday).
+        # Tomorrow's/future schedules are never consulted.
+        # If ZERO schedules exist for today, preserve legacy compatibility.
+        candidates = await find_user_daily_schedules_for_date(
+            db=db,
+            user_id=current_user.id,
+            target_date=today,
+        )
+        if candidates:
+            now_ist = get_kolkata_now()
+            matched = resolve_unambiguous_schedule_for_attendance(
+                candidates,
+                ward_id=today_att.ward_id,
+                muster_point_id=today_att.muster_point_id,
+            )
+            if matched is not None:
+                if matched.status == DailyScheduleStatus.CANCELLED.value:
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail="Today's shift has been cancelled. Duty cannot be started. Please contact your ward supervisor.",
+                    )
+                if matched.status == DailyScheduleStatus.COMPLETED.value:
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail="Today's shift has ended. Duty cannot be started. Please contact your ward supervisor.",
+                    )
+                _, end_dt = get_shift_interval_datetimes(
+                    matched.work_date,
+                    matched.shift_start_time,
+                    matched.shift_end_time,
+                )
+                if now_ist >= end_dt:
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail="Today's shift has ended. Duty cannot be started. Please contact your ward supervisor.",
+                    )
+            else:
+                eligible = []
+                for s in candidates:
+                    if s.status not in ATTENDANCE_ELIGIBLE_STATUSES or s.work_date > today:
+                        continue
+                    _, end_dt = get_shift_interval_datetimes(
+                        s.work_date, s.shift_start_time, s.shift_end_time
+                    )
+                    if now_ist < end_dt:
+                        eligible.append(s)
+                if not eligible:
+                    if all(s.status == DailyScheduleStatus.CANCELLED.value for s in candidates):
+                        detail = "Today's shift has been cancelled. Duty cannot be started. Please contact your ward supervisor."
+                    else:
+                        detail = "Today's shift has ended. Duty cannot be started. Please contact your ward supervisor."
+                    raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=detail)
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Multiple shifts are assigned for today and attendance is not linked to a specific shift. Please contact your ward supervisor.",
+                )
 
     # 4. Set vehicle to ON_DUTY
     vehicle.status = VehicleStatus.ON_DUTY.value

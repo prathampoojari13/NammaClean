@@ -51,8 +51,10 @@ from app.schemas.attendance import (
 )
 from app.services.daily_schedule_service import (
     evaluate_daily_check_in_window,
+    find_user_daily_schedules_for_date,
     get_shift_interval_datetimes,
     resolve_applicable_daily_schedule,
+    resolve_unambiguous_schedule_for_attendance,
 )
 from app.services.attendance_service import (
     generate_qr_token,
@@ -626,8 +628,10 @@ async def review_attendance(
 from app.services.otp_service import otp_manager
 from app.services.daily_schedule_service import (
     evaluate_daily_check_in_window,
+    find_user_daily_schedules_for_date,
     get_shift_interval_datetimes,
     resolve_applicable_daily_schedule,
+    resolve_unambiguous_schedule_for_attendance,
 )
 from app.services.attendance_service import (
     calculate_haversine_distance_meters,
@@ -1127,19 +1131,35 @@ async def get_worker_today_attendance(
         res_mp = await db.execute(stmt_mp)
         mp_name = res_mp.scalars().first()
 
+    daily_sched_id = record.daily_schedule_id
     daily_sched_status = None
     daily_sched_ends_at = None
+    linked_ds = None
     if record.daily_schedule_id is not None:
         stmt_ds = select(DailyWorkSchedule).where(DailyWorkSchedule.id == record.daily_schedule_id)
         res_ds = await db.execute(stmt_ds)
         linked_ds = res_ds.scalars().first()
+    else:
+        candidates = await find_user_daily_schedules_for_date(
+            db=db,
+            user_id=current_user.id,
+            target_date=record.attendance_date,
+        )
+        linked_ds = resolve_unambiguous_schedule_for_attendance(
+            candidates,
+            ward_id=record.ward_id,
+            muster_point_id=record.muster_point_id,
+        )
         if linked_ds is not None:
-            daily_sched_status = linked_ds.status
-            _, daily_sched_ends_at = get_shift_interval_datetimes(
-                linked_ds.work_date,
-                linked_ds.shift_start_time,
-                linked_ds.shift_end_time,
-            )
+            daily_sched_id = linked_ds.id
+
+    if linked_ds is not None:
+        daily_sched_status = linked_ds.status
+        _, daily_sched_ends_at = get_shift_interval_datetimes(
+            linked_ds.work_date,
+            linked_ds.shift_start_time,
+            linked_ds.shift_end_time,
+        )
 
     return AttendanceDailyItemResponse(
         id=record.id,
@@ -1163,7 +1183,7 @@ async def get_worker_today_attendance(
         reviewed_by=record.reviewed_by,
         reviewed_at=record.reviewed_at,
         review_notes=record.review_notes,
-        daily_schedule_id=record.daily_schedule_id,
+        daily_schedule_id=daily_sched_id,
         daily_schedule_status=daily_sched_status,
         daily_schedule_ends_at=daily_sched_ends_at,
         created_at=record.created_at,

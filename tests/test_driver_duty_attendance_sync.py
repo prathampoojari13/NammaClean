@@ -169,7 +169,8 @@ def test_3_start_duty_with_valid_active_attendance_succeeds():
     mock_summary = MagicMock()
     mock_summary.duty_status = "ON_DUTY"
 
-    with patch("app.api.v1.drivers.get_driver_me", new=AsyncMock(return_value=mock_summary)):
+    with patch("app.api.v1.drivers.find_user_daily_schedules_for_date", new=AsyncMock(return_value=[])), \
+         patch("app.api.v1.drivers.get_driver_me", new=AsyncMock(return_value=mock_summary)):
         resp = asyncio.run(
             start_driver_duty(
                 payload=DriverDutyStartRequest(),
@@ -524,3 +525,174 @@ def test_13_tomorrow_published_schedule_cannot_authorize_today_duty_start():
     assert "future" in exc_info.value.detail.lower()
     assert vehicle.status == VehicleStatus.IDLE.value
     fake_db.commit.assert_not_awaited()
+
+
+def test_14_unlinked_attendance_rejects_completed_schedule_today():
+    from app.models.enums import DailyScheduleStatus
+
+    driver = _make_driver()
+    vehicle = _make_vehicle(driver, VehicleStatus.IDLE.value)
+    sched = _make_daily_schedule(driver, status_val=DailyScheduleStatus.COMPLETED.value)
+    unlinked_att = _make_attendance(driver, check_in_at=datetime.now(timezone.utc) - timedelta(hours=1), check_out_at=None)
+    unlinked_att.daily_schedule_id = None
+
+    fake_db = MagicMock()
+    fake_db.execute = AsyncMock(side_effect=[_scalar_result(vehicle), _scalar_result(unlinked_att)])
+    fake_db.commit = AsyncMock()
+
+    with patch("app.api.v1.drivers.find_user_daily_schedules_for_date", new=AsyncMock(return_value=[sched])):
+        with pytest.raises(HTTPException) as exc_info:
+            asyncio.run(start_driver_duty(payload=DriverDutyStartRequest(), current_user=driver, db=fake_db))
+
+    assert exc_info.value.status_code == 409
+    assert "ended" in exc_info.value.detail.lower()
+    assert vehicle.status == VehicleStatus.IDLE.value
+    fake_db.commit.assert_not_awaited()
+
+
+def test_15_unlinked_attendance_rejects_cancelled_schedule_today():
+    from app.models.enums import DailyScheduleStatus
+
+    driver = _make_driver()
+    vehicle = _make_vehicle(driver, VehicleStatus.IDLE.value)
+    sched = _make_daily_schedule(driver, status_val=DailyScheduleStatus.CANCELLED.value)
+    unlinked_att = _make_attendance(driver, check_in_at=datetime.now(timezone.utc) - timedelta(minutes=20), check_out_at=None)
+    unlinked_att.daily_schedule_id = None
+
+    fake_db = MagicMock()
+    fake_db.execute = AsyncMock(side_effect=[_scalar_result(vehicle), _scalar_result(unlinked_att)])
+    fake_db.commit = AsyncMock()
+
+    with patch("app.api.v1.drivers.find_user_daily_schedules_for_date", new=AsyncMock(return_value=[sched])):
+        with pytest.raises(HTTPException) as exc_info:
+            asyncio.run(start_driver_duty(payload=DriverDutyStartRequest(), current_user=driver, db=fake_db))
+
+    assert exc_info.value.status_code == 409
+    assert "cancelled" in exc_info.value.detail.lower()
+    assert vehicle.status == VehicleStatus.IDLE.value
+    fake_db.commit.assert_not_awaited()
+
+
+def test_16_unlinked_attendance_rejects_expired_unreconciled_schedule():
+    from app.models.enums import DailyScheduleStatus
+    from app.services.schedule_service import KOLKATA_TZ, get_kolkata_today
+
+    driver = _make_driver()
+    vehicle = _make_vehicle(driver, VehicleStatus.IDLE.value)
+    today = get_kolkata_today()
+    sched = _make_daily_schedule(
+        driver,
+        work_date_val=today,
+        shift_start_time="07:00",
+        shift_end_time="14:00",
+        status_val=DailyScheduleStatus.IN_PROGRESS.value,
+    )
+    unlinked_att = _make_attendance(driver, check_in_at=datetime.now(timezone.utc) - timedelta(hours=3), check_out_at=None)
+    unlinked_att.daily_schedule_id = None
+
+    fake_db = MagicMock()
+    fake_db.execute = AsyncMock(side_effect=[_scalar_result(vehicle), _scalar_result(unlinked_att)])
+    fake_db.commit = AsyncMock()
+
+    after_end = datetime(today.year, today.month, today.day, 18, 48, tzinfo=KOLKATA_TZ)
+    with patch("app.api.v1.drivers.find_user_daily_schedules_for_date", new=AsyncMock(return_value=[sched])), \
+         patch("app.api.v1.drivers.get_kolkata_now", return_value=after_end):
+        with pytest.raises(HTTPException) as exc_info:
+            asyncio.run(start_driver_duty(payload=DriverDutyStartRequest(), current_user=driver, db=fake_db))
+
+    assert exc_info.value.status_code == 409
+    assert "ended" in exc_info.value.detail.lower()
+    assert vehicle.status == VehicleStatus.IDLE.value
+    fake_db.commit.assert_not_awaited()
+
+
+def test_17_unlinked_attendance_allows_single_active_shift_and_blocks_ambiguous_multi_shift():
+    from app.models.enums import DailyScheduleStatus
+    from app.services.schedule_service import KOLKATA_TZ, get_kolkata_today
+
+    driver = _make_driver()
+    vehicle = _make_vehicle(driver, VehicleStatus.IDLE.value)
+    today = get_kolkata_today()
+    active_sched = _make_daily_schedule(
+        driver,
+        work_date_val=today,
+        shift_start_time="07:00",
+        shift_end_time="14:00",
+        status_val=DailyScheduleStatus.IN_PROGRESS.value,
+    )
+    completed_sched = _make_daily_schedule(
+        driver,
+        work_date_val=today,
+        shift_start_time="06:00",
+        shift_end_time="12:00",
+        status_val=DailyScheduleStatus.COMPLETED.value,
+    )
+    unlinked_att = _make_attendance(driver, check_in_at=datetime.now(timezone.utc) - timedelta(minutes=15), check_out_at=None)
+    unlinked_att.daily_schedule_id = None
+    during_shift = datetime(today.year, today.month, today.day, 9, 0, tzinfo=KOLKATA_TZ)
+
+    # Ambiguous (both same ward and no distinguishing muster point): must reject 409
+    fake_db_amb = MagicMock()
+    fake_db_amb.execute = AsyncMock(side_effect=[_scalar_result(vehicle), _scalar_result(unlinked_att)])
+    fake_db_amb.commit = AsyncMock()
+    with patch("app.api.v1.drivers.find_user_daily_schedules_for_date", new=AsyncMock(return_value=[completed_sched, active_sched])), \
+         patch("app.api.v1.drivers.get_kolkata_now", return_value=during_shift):
+        with pytest.raises(HTTPException) as exc_info:
+            asyncio.run(start_driver_duty(payload=DriverDutyStartRequest(), current_user=driver, db=fake_db_amb))
+    assert exc_info.value.status_code == 409
+    assert "multiple shifts" in exc_info.value.detail.lower()
+    assert vehicle.status == VehicleStatus.IDLE.value
+
+    # Unambiguous single active shift: allowed
+    fake_db_ok = MagicMock()
+    fake_db_ok.execute = AsyncMock(side_effect=[_scalar_result(vehicle), _scalar_result(unlinked_att)])
+    fake_db_ok.commit = AsyncMock()
+    fake_db_ok.refresh = AsyncMock()
+    mock_summary = MagicMock()
+    mock_summary.duty_status = "ON_DUTY"
+    with patch("app.api.v1.drivers.find_user_daily_schedules_for_date", new=AsyncMock(return_value=[active_sched])), \
+         patch("app.api.v1.drivers.get_kolkata_now", return_value=during_shift), \
+         patch("app.api.v1.drivers.get_driver_me", new=AsyncMock(return_value=mock_summary)):
+        resp = asyncio.run(start_driver_duty(payload=DriverDutyStartRequest(), current_user=driver, db=fake_db_ok))
+    assert vehicle.status == VehicleStatus.ON_DUTY.value
+    assert resp.duty_status == "ON_DUTY"
+
+
+def test_18_today_attendance_resolves_unambiguous_metadata_and_avoids_ambiguity():
+    from app.api.v1.attendance import get_worker_today_attendance
+    from app.models.enums import DailyScheduleStatus
+
+    driver = _make_driver()
+    unlinked_att = _make_attendance(driver, check_in_at=datetime.now(timezone.utc) - timedelta(hours=1), check_out_at=None)
+    unlinked_att.daily_schedule_id = None
+    unlinked_att.check_in_distance_meters = 12.0
+    unlinked_att.check_out_distance_meters = None
+    unlinked_att.duration_minutes = None
+    unlinked_att.check_in_accuracy_meters = 10.0
+    unlinked_att.check_out_accuracy_meters = None
+    unlinked_att.reviewed_by = None
+    unlinked_att.reviewed_at = None
+    unlinked_att.review_notes = None
+
+    sched1 = _make_daily_schedule(driver, status_val=DailyScheduleStatus.COMPLETED.value)
+    sched2 = _make_daily_schedule(driver, status_val=DailyScheduleStatus.PUBLISHED.value)
+
+    # Unambiguous single schedule
+    fake_db_single = MagicMock()
+    fake_db_single.execute = AsyncMock(side_effect=[_scalar_result(unlinked_att), _scalar_result("BMSIT Depot")])
+    with patch("app.api.v1.attendance.find_user_daily_schedules_for_date", new=AsyncMock(return_value=[sched1])):
+        out_single = asyncio.run(get_worker_today_attendance(current_user=driver, db=fake_db_single))
+    assert out_single is not None
+    assert out_single.daily_schedule_id == sched1.id
+    assert out_single.daily_schedule_status == DailyScheduleStatus.COMPLETED.value
+    assert out_single.daily_schedule_ends_at is not None
+
+    # Ambiguous two schedules in same ward/muster -> must NOT fabricate metadata
+    fake_db_amb = MagicMock()
+    fake_db_amb.execute = AsyncMock(side_effect=[_scalar_result(unlinked_att), _scalar_result("BMSIT Depot")])
+    with patch("app.api.v1.attendance.find_user_daily_schedules_for_date", new=AsyncMock(return_value=[sched1, sched2])):
+        out_amb = asyncio.run(get_worker_today_attendance(current_user=driver, db=fake_db_amb))
+    assert out_amb is not None
+    assert out_amb.daily_schedule_id is None
+    assert out_amb.daily_schedule_status is None
+    assert out_amb.daily_schedule_ends_at is None
